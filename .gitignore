@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+Resources/AppIcon.iconset/
+*.xcuserdata/
+*.xcuserstate
+*.swp
+*.dmg
+*.zip
+*.sha256

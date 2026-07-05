@@ -1,0 +1,211 @@
+# ClamAV Studio
+
+ClamAV Studio is a native macOS app for running local ClamAV scans without making users learn command-line flags, config paths, or daemon setup first.
+
+It is built with SwiftUI and AppKit integration, so the app uses platform-native sidebars, toolbars, grouped settings, save panels, notifications, accessibility behavior, and system materials instead of a web wrapper.
+
+<p>
+  <img src="docs/images/overview.png" alt="ClamAV Studio overview screen" width="49%">
+  <img src="docs/images/scan.png" alt="ClamAV Studio scan screen" width="49%">
+</p>
+
+## Status
+
+Version `0.1.0` is release-candidate quality for local testing. Public distribution should use a signed and notarized `.app` inside a `.dmg`; ad-hoc builds are useful for development but will not pass Gatekeeper assessment.
+
+## What It Does
+
+- Guides first-time setup when ClamAV is missing, definitions are empty, or daemon mode is not ready.
+- Detects common Homebrew, MacPorts, and system paths for `clamscan`, `clamdscan`, `clamd`, `freshclam`, YARA, and ClamAV definitions.
+- Runs normal ClamAV scans, ClamAV Daemon scans, and advanced-only YARA scans.
+- Explains scan modes and profiles in plain language for non-technical users.
+- Keeps YARA and manual path overrides behind advanced/specialist controls.
+- Updates ClamAV definitions through `freshclam`, including Homebrew installs that only provide sample config files.
+- Checks daemon readiness before daemon scans and can generate a local Homebrew-friendly `clamd.conf`.
+- Shows live scan progress, cancellation, scan summaries, findings, and command output.
+- Sends native macOS notifications for scan start, completion, findings, definition updates, and engine update results.
+- Provides explicit quarantine, reveal, restore, and confirmed delete actions.
+- Saves scan history and exports reports.
+- Supports in-app schedules and optional user LaunchAgent schedules using the bundled CLI helper.
+- Offers a real-time watch mode for the selected target while the app is running.
+- Exports diagnostics for support: detected paths, readiness checks, recent activity, and recent command output.
+- Checks GitHub Releases for app updates and opens the latest download page when a newer version is available.
+
+## Safety Model
+
+ClamAV Studio is intentionally conservative:
+
+- It does not bundle ClamAV.
+- It does not silently install ClamAV.
+- It does not automatically quarantine or delete files.
+- It previews package-manager engine updates before running them.
+- It hides research-focused YARA scanning unless advanced options are enabled.
+- It stores security-scoped bookmarks only for user-approved paths needed by scans and schedules.
+
+## Requirements
+
+- macOS 13 or newer.
+- Apple Command Line Tools or Xcode with Swift 5.9 or newer.
+- ClamAV installed separately when scanning, usually with Homebrew:
+
+```sh
+brew install clamav
+```
+
+Homebrew may install ClamAV with `freshclam.conf.sample` but no active `freshclam.conf`. ClamAV Studio detects that first-run state and can update definitions with an app-generated updater config.
+
+Daemon mode also needs an active `clamd.conf` and a running `clamd` service. If Homebrew only has `clamd.conf.sample`, the app offers guided daemon setup and keeps normal ClamAV mode available.
+
+## First Run
+
+Open **Setup** first. It checks:
+
+- scanner availability
+- updater availability
+- definition readiness
+- daemon readiness, when daemon mode is selected
+- scan target selection
+
+The primary Setup button runs the next recommended action, such as installing ClamAV through Homebrew, updating definitions, setting up daemon mode, or choosing a target.
+
+## Build
+
+Run directly from SwiftPM:
+
+```sh
+swift build
+swift run ClamAVStudio
+```
+
+In managed or sandboxed shells, SwiftPM may need sandboxing disabled and module caches redirected into the repo:
+
+```sh
+env CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" \
+  SWIFTPM_MODULECACHE="$PWD/.build/module-cache" \
+  swift build --disable-sandbox
+```
+
+## Checks
+
+Parser and command-generation coverage is available as a small executable check:
+
+```sh
+swift run ClamAVCoreChecks
+```
+
+The checks cover scan summary parsing, finding parsing, streaming scan arguments, `clamdscan` arguments, daemon readiness, generated daemon config, YARA parsing/arguments, engine update commands, definition readiness, generated `freshclam` config arguments, and scanned-file progress parsing.
+
+## Package A Local App
+
+Build the `.app` bundle:
+
+```sh
+SWIFTPM_DISABLE_SANDBOX=1 bash Scripts/build-app.sh
+```
+
+The bundle is written to:
+
+```text
+.build/app/ClamAV Studio.app
+```
+
+Override release metadata when needed:
+
+```sh
+BUNDLE_IDENTIFIER=io.github.nebyular.clamavstudio \
+MARKETING_VERSION=0.1.0 \
+BUILD_NUMBER=100 \
+SWIFTPM_DISABLE_SANDBOX=1 \
+bash Scripts/build-app.sh
+```
+
+Configure GitHub Releases update checks at build time:
+
+```sh
+GITHUB_REPOSITORY=nebyular/ClamAV-Studio \
+MARKETING_VERSION=0.1.0 \
+BUILD_NUMBER=100 \
+SWIFTPM_DISABLE_SANDBOX=1 \
+bash Scripts/build-app.sh
+```
+
+The `GITHUB_REPOSITORY` value writes these bundle keys into the packaged app:
+
+- `CSReleaseURL`: the human-facing GitHub Releases page.
+- `CSLatestReleaseAPIURL`: the GitHub API endpoint for the latest release.
+
+If `GITHUB_REPOSITORY` is not set, the build script tries to derive it from a GitHub `origin` remote and then falls back to `nebyular/ClamAV-Studio`. You can also set `APP_RELEASES_URL` and `APP_LATEST_RELEASE_API_URL` directly when hosting releases somewhere else.
+
+On launch, the app checks the configured GitHub Releases feed in the background. It only opens an update window when a newer release is available; manual checks from Settings or the app menu always show the result.
+
+## Signing, DMG, And Release
+
+Generate or refresh the app icon:
+
+```sh
+bash Scripts/generate-app-icon.sh
+```
+
+Ad-hoc sign a local build:
+
+```sh
+SIGN_IDENTITY=- bash Scripts/sign-app.sh
+```
+
+Build a local `.dmg`:
+
+```sh
+bash Scripts/build-dmg.sh
+```
+
+The DMG is written to `.build/dmg/ClamAV Studio.dmg` with a matching SHA-256 file.
+
+Developer ID signing:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)" bash Scripts/sign-app.sh
+```
+
+Notarize with a stored notarytool profile:
+
+```sh
+KEYCHAIN_PROFILE=clamav-studio-notary bash Scripts/notarize-app.sh
+```
+
+Verify a built app:
+
+```sh
+bash Scripts/verify-release.sh
+```
+
+Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Public distribution should use Developer ID signing and notarization.
+
+## Repository Layout
+
+- `Sources/ClamAVCore`: ClamAV detection, scanning, parser, updater, daemon, and YARA logic.
+- `Sources/ClamAVStudio`: SwiftUI macOS app, setup flow, diagnostics, history, quarantine, schedules, and notifications.
+- `Sources/ClamAVStudioCLI`: bundled helper used by LaunchAgent schedules.
+- `Checks/ClamAVCoreChecks`: lightweight executable checks for parser and command behavior.
+- `Scripts`: build, icon, signing, notarization, verification, and DMG packaging scripts.
+- `Packaging`: entitlements and release packaging inputs.
+- `docs`: release checklist and macOS design notes.
+
+## Design Direction
+
+The app follows native macOS conventions:
+
+- `NavigationSplitView` for sidebar structure.
+- Standard toolbar and command menu actions.
+- Grouped forms for settings and operational controls.
+- SF Symbols for action and status glyphs.
+- System materials for platform-consistent depth and future visual compatibility.
+- Plain-language help beside technical controls.
+- High-contrast status language for security outcomes.
+
+## License
+
+ClamAV Studio is released under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`.
+
+## Trademark
+
+ClamAV is a trademark of Cisco Systems, Inc. ClamAV Studio is independent software and is not affiliated with, sponsored by, or endorsed by Cisco.
