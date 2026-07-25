@@ -40,6 +40,13 @@ struct DiagnosticsView: View {
                             detail: model.daemonReadiness.configurationPath?.path,
                             systemImage: "doc.text"
                         )
+                        if let limits = model.daemonReadiness.scanLimits {
+                            DiagnosticRow(
+                                title: "Scan limits",
+                                value: limits.summary,
+                                systemImage: "gauge.medium"
+                            )
+                        }
                         if let sampleConfigurationPath = model.daemonReadiness.sampleConfigurationPath {
                             DiagnosticRow(
                                 title: "Sample",
@@ -109,6 +116,12 @@ struct DiagnosticsView: View {
                             systemImage: "externaldrive"
                         )
                         DiagnosticRow(
+                            title: "Freshness",
+                            value: model.definitionFreshness.displayName,
+                            detail: model.definitionLastUpdatedText,
+                            systemImage: "clock"
+                        )
+                        DiagnosticRow(
                             title: "Signatures",
                             value: model.definitionReadiness.signatureFiles.isEmpty ? "None" : model.definitionReadiness.signatureFiles.joined(separator: ", "),
                             systemImage: "checkmark.shield"
@@ -132,7 +145,7 @@ struct DiagnosticsView: View {
                             DiagnosticRow(title: "YARA rules", value: model.yaraRulesPath.isEmpty ? "Not configured" : model.yaraRulesPath, systemImage: "doc.badge.gearshape")
                         }
                         DiagnosticRow(title: "clamd config", value: model.clamdConfigPath.isEmpty ? "Not configured" : model.clamdConfigPath, systemImage: "gearshape.2")
-                        DiagnosticRow(title: "Watch mode", value: model.realTimeWatchEnabled ? "Enabled" : "Disabled", systemImage: "eye")
+                        DiagnosticRow(title: "Folder Watch", value: model.folderWatchEnabled ? "Enabled" : "Disabled", detail: model.folderWatchStatus, systemImage: "eye")
                         DiagnosticRow(title: "Schedules", value: "\(model.schedules.count)", systemImage: "calendar")
                     }
                     .padding(.vertical, 4)
@@ -141,6 +154,39 @@ struct DiagnosticsView: View {
                         "Advanced",
                         helpTitle: "Advanced Diagnostics",
                         helpMessage: "These rows show optional features and saved paths. They are mainly useful when troubleshooting setup."
+                    )
+                }
+
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 12) {
+                        DiagnosticRow(
+                            title: "Load",
+                            value: model.systemMetrics.loadAverage.formatted(.number.precision(.fractionLength(2))),
+                            systemImage: "gauge.medium"
+                        )
+                        DiagnosticRow(
+                            title: "Memory",
+                            value: "\(model.systemMetrics.physicalMemoryGB.formatted(.number.precision(.fractionLength(1)))) GB",
+                            systemImage: "memorychip"
+                        )
+                        DiagnosticRow(
+                            title: "Disk free",
+                            value: "\(model.systemMetrics.diskFreeGB.formatted(.number.precision(.fractionLength(1)))) GB",
+                            detail: "\(model.systemMetrics.diskTotalGB.formatted(.number.precision(.fractionLength(1)))) GB total",
+                            systemImage: "internaldrive"
+                        )
+                        DiagnosticRow(
+                            title: "Uptime",
+                            value: "\(model.systemMetrics.uptimeHours.formatted(.number.precision(.fractionLength(1)))) hours",
+                            systemImage: "clock"
+                        )
+                    }
+                    .padding(.vertical, 4)
+                } label: {
+                    FieldLabel(
+                        "System",
+                        helpTitle: "System Diagnostics",
+                        helpMessage: "These system measurements can help explain why a scan is slower than expected. They do not affect scan coverage."
                     )
                 }
 

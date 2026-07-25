@@ -11,7 +11,7 @@ struct SettingsView: View {
                 FieldLabel(
                     "Default mode",
                     helpTitle: "Default Scan Mode",
-                    helpMessage: "This is the scanner used by toolbar, menu bar, schedules, and real-time watch unless a schedule already saved a different mode."
+                    helpMessage: "This is the scanner used by toolbar, menu bar, schedules, and Folder Watch unless a schedule already saved a different mode."
                 )
 
                 Picker("", selection: $model.selectedBackend) {
@@ -21,7 +21,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: model.selectedBackend) { _ in
-                    model.saveSettings()
+                    model.selectedBackendDidChange()
                 }
 
                 SettingSummaryRow(
@@ -30,39 +30,45 @@ struct SettingsView: View {
                     detail: model.selectedBackend.plainLanguageDetail
                 )
 
-                FieldLabel(
-                    "Default profile",
-                    helpTitle: "Default Profile",
-                    helpMessage: "Balanced is the normal choice. Deep, Archives, and Multiscan are useful when you want more thorough checks or daemon-specific behavior."
-                )
+                if model.selectedBackend != .yara {
+                    FieldLabel(
+                        model.selectedBackend == .clamdscan ? "Default daemon strategy" : "Default profile",
+                        helpTitle: model.selectedBackend == .clamdscan ? "Daemon Strategy" : "Default Profile",
+                        helpMessage: model.selectedBackend == .clamdscan
+                            ? "Daemon scanning uses limits from clamd.conf. Standard and Multiscan only choose how work is sent to the daemon."
+                            : "Balanced is the normal choice. Deep and Archives increase ClamAV's per-scan limits and can take longer."
+                    )
 
-                Picker("", selection: $model.selectedProfile) {
-                    ForEach(ScanProfile.allCases) { profile in
-                        Text(profile.displayName).tag(profile)
+                    Picker("", selection: $model.selectedProfile) {
+                        ForEach(model.availableProfiles) { profile in
+                            Text(profile.displayName(for: model.selectedBackend)).tag(profile)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: model.selectedProfile) { _ in
-                    model.saveSettings()
-                }
-
-                SettingSummaryRow(
-                    systemImage: "gauge.medium",
-                    title: model.selectedProfile.displayName,
-                    detail: "\(model.selectedProfile.plainLanguageSummary) \(model.selectedProfile.userCaution)"
-                )
-
-                Toggle(isOn: $model.recursiveScan) {
-                    HStack(spacing: 6) {
-                        Label("Scan folders inside folders", systemImage: "point.3.connected.trianglepath.dotted")
-                        HelpButton(
-                            title: "Folder Depth",
-                            message: "Leave this on for normal scans. Turning it off checks only files directly inside the selected folder."
-                        )
+                    .pickerStyle(.segmented)
+                    .onChange(of: model.selectedProfile) { _ in
+                        model.saveSettings()
                     }
+
+                    SettingSummaryRow(
+                        systemImage: "gauge.medium",
+                        title: model.selectedProfile.displayName(for: model.selectedBackend),
+                        detail: "\(model.selectedProfile.plainLanguageSummary(for: model.selectedBackend)) \(model.selectedProfile.userCaution(for: model.selectedBackend))"
+                    )
                 }
-                .onChange(of: model.recursiveScan) { _ in
-                    model.saveSettings()
+
+                if model.selectedBackend != .clamdscan {
+                    Toggle(isOn: $model.recursiveScan) {
+                        HStack(spacing: 6) {
+                            Label("Scan folders inside folders", systemImage: "point.3.connected.trianglepath.dotted")
+                            HelpButton(
+                                title: "Folder Depth",
+                                message: "Leave this on for normal scans. Turning it off checks only files directly inside the selected folder."
+                            )
+                        }
+                    }
+                    .onChange(of: model.recursiveScan) { _ in
+                        model.saveSettings()
+                    }
                 }
             } header: {
                 FieldLabel(
@@ -97,10 +103,18 @@ struct SettingsView: View {
 
                     PathSettingRow(
                         title: "YARA rules",
-                        placeholder: "Optional YARA rules folder",
-                        detail: "A folder of trusted .yar or .yara rule files.",
+                        placeholder: "Choose a rule file or folder",
+                        detail: "Trusted .yar/.yara files are validated before every scan.",
                         text: $model.yaraRulesPath,
                         chooseAction: model.chooseYaraRulesDirectory
+                    )
+
+                    SettingSummaryRow(
+                        systemImage: model.yaraRulesAreConfigured ? "checkmark.seal" : "exclamationmark.triangle",
+                        title: model.yaraRulesAreConfigured
+                            ? "\(model.yaraRuleFileCount) YARA rule file(s) ready"
+                            : "YARA rules need attention",
+                        detail: "A rules error stops the scan and is never reported as malware."
                     )
                 }
             } header: {
@@ -137,6 +151,108 @@ struct SettingsView: View {
 
             Section {
                 SettingSummaryRow(
+                    systemImage: model.definitionFreshness == .stale ? "exclamationmark.triangle" : "externaldrive",
+                    title: model.definitionReadiness.statusMessage,
+                    detail: "Last updated \(model.definitionLastUpdatedText). \(model.definitionReadiness.signatureFiles.count) signature database file(s) detected."
+                )
+
+                Toggle(isOn: Binding(
+                    get: { model.automaticDefinitionUpdatesEnabled },
+                    set: { model.setAutomaticDefinitionUpdates($0) }
+                )) {
+                    Label("Check definitions automatically each day", systemImage: "clock.arrow.2.circlepath")
+                }
+
+                Button {
+                    model.updateDefinitions()
+                } label: {
+                    Label("Update Now", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(!model.definitionReadiness.canUpdateDefinitions || model.workState.isBusy)
+            } header: {
+                FieldLabel(
+                    "Malware Definitions",
+                    helpTitle: "Malware Definitions",
+                    helpMessage: "Definitions tell ClamAV what to recognise. ClamAV Studio checks them daily by default, shows their exact update time, and asks a running daemon to reload after an update."
+                )
+            }
+
+            Section {
+                SettingSummaryRow(
+                    systemImage: "bell.badge",
+                    title: model.notificationPermission.displayName,
+                    detail: model.notificationDeliveryStatus
+                )
+
+                if model.notificationPermission == .notDetermined {
+                    Button {
+                        model.enableNotifications()
+                    } label: {
+                        Label("Enable Notifications", systemImage: "bell.badge")
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else if model.notificationPermission == .denied {
+                    Button {
+                        model.openNotificationSettings()
+                    } label: {
+                        Label("Open Notification Settings", systemImage: "gearshape")
+                    }
+                }
+
+                notificationToggle("Malware and quarantine alerts", event: .malware)
+                notificationToggle("Failures and incomplete scans", event: .failure)
+                notificationToggle("Scan started", event: .scanStarted)
+                notificationToggle("Scan completed", event: .scanCompleted)
+                notificationToggle("Definition updates", event: .definitionUpdate)
+                notificationToggle("Engine updates", event: .engineUpdate)
+                notificationToggle("App updates", event: .appUpdate)
+
+                Button {
+                    model.sendTestNotification()
+                } label: {
+                    Label("Send Test Notification", systemImage: "paperplane")
+                }
+            } header: {
+                FieldLabel(
+                    "Notifications",
+                    helpTitle: "Notifications",
+                    helpMessage: "Permission is requested only when you choose Enable or send a test. Malware and failures remain enabled by default; scan-start alerts are optional to reduce noise."
+                )
+            }
+
+            Section {
+                SettingSummaryRow(
+                    systemImage: model.fullDiskAccessState == .granted ? "checkmark.circle" : "lock.shield",
+                    title: model.fullDiskAccessState.displayName,
+                    detail: model.fullDiskAccessState.detail
+                )
+
+                HStack {
+                    Button {
+                        model.checkFullDiskAccess()
+                    } label: {
+                        Label("Check Again", systemImage: "arrow.clockwise")
+                    }
+
+                    if model.fullDiskAccessState != .granted {
+                        Button {
+                            model.openFullDiskAccessSettings()
+                        } label: {
+                            Label("Open Privacy Settings", systemImage: "gearshape")
+                        }
+                    }
+                    Spacer()
+                }
+            } header: {
+                FieldLabel(
+                    "Protected Files",
+                    helpTitle: "Protected Files",
+                    helpMessage: "Normal selected files work without Full Disk Access. macOS requires this optional permission to scan protected Mail, Messages, backups, and some system data."
+                )
+            }
+
+            Section {
+                SettingSummaryRow(
                     systemImage: "app.badge",
                     title: "ClamAV Studio \(model.currentAppVersion) (\(model.currentAppBuild))",
                     detail: model.appUpdateStatus
@@ -167,6 +283,21 @@ struct SettingsView: View {
                     .disabled(model.appUpdateReleaseURLToOpen == nil)
 
                     if model.appUpdateCheckInProgress {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+
+                    if model.latestAppUpdate?.isNewerThanCurrent == true,
+                       model.latestAppUpdate?.diskImage != nil {
+                        Button {
+                            model.downloadLatestAppUpdate()
+                        } label: {
+                            Label("Download & Verify", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(model.appUpdateDownloadInProgress)
+                    }
+
+                    if model.appUpdateDownloadInProgress {
                         ProgressView()
                             .controlSize(.small)
                     }
@@ -273,6 +404,17 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .padding(24)
         .navigationTitle("Settings")
+    }
+
+    @ViewBuilder
+    private func notificationToggle(
+        _ title: String,
+        event: NotificationEvent
+    ) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { model.notificationIsEnabled(event) },
+            set: { model.setNotification(event, enabled: $0) }
+        ))
     }
 }
 

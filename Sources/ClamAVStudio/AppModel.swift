@@ -1,70 +1,44 @@
 import AppKit
 import ClamAVCore
-import Darwin
 import Foundation
 import UserNotifications
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case setup
     case overview
     case scan
-    case engine
     case history
     case quarantine
     case automation
-    case diagnostics
-    case activity
-    case settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .setup:
-            return "Setup"
         case .overview:
-            return "Overview"
+            return "Home"
         case .scan:
             return "Scan"
-        case .engine:
-            return "Engine"
         case .history:
             return "History"
         case .quarantine:
             return "Quarantine"
         case .automation:
             return "Automation"
-        case .diagnostics:
-            return "Diagnostics"
-        case .activity:
-            return "Activity"
-        case .settings:
-            return "Settings"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .setup:
-            return "checklist"
         case .overview:
             return "shield.lefthalf.filled"
         case .scan:
             return "waveform.path.ecg.rectangle"
-        case .engine:
-            return "arrow.down.app"
         case .history:
             return "clock.arrow.circlepath"
         case .quarantine:
             return "shippingbox"
         case .automation:
             return "calendar.badge.clock"
-        case .diagnostics:
-            return "stethoscope"
-        case .activity:
-            return "list.bullet.rectangle"
-        case .settings:
-            return "gearshape"
         }
     }
 }
@@ -169,124 +143,6 @@ private struct EnvironmentSnapshot {
     var engineUpdatePlans: [EngineUpdatePlan]
 }
 
-struct AppUpdateInfo: Equatable {
-    var latestVersion: String
-    var currentVersion: String
-    var releaseName: String
-    var releaseURL: URL
-    var publishedAt: String?
-    var releaseNotes: String
-
-    var isNewerThanCurrent: Bool {
-        VersionComparator.compare(latestVersion, currentVersion) == .orderedDescending
-    }
-}
-
-// GitHub's releases API uses snake_case keys; keeping this tiny DTO separate
-// lets the rest of the app work with plain Swift names.
-private struct GitHubReleaseResponse: Decodable {
-    var tagName: String
-    var name: String?
-    var htmlURL: URL
-    var body: String?
-    var publishedAt: String?
-
-    enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name"
-        case name
-        case htmlURL = "html_url"
-        case body
-        case publishedAt = "published_at"
-    }
-}
-
-// Tags are expected to be normal semantic versions such as 0.1.0 or v0.1.1.
-// Numeric comparison keeps v0.10.0 correctly newer than v0.2.0.
-private enum VersionComparator {
-    static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        let leftComponents = numericComponents(from: lhs)
-        let rightComponents = numericComponents(from: rhs)
-
-        guard !leftComponents.isEmpty, !rightComponents.isEmpty else {
-            return lhs.localizedStandardCompare(rhs)
-        }
-
-        let count = max(leftComponents.count, rightComponents.count)
-        for index in 0..<count {
-            let left = index < leftComponents.count ? leftComponents[index] : 0
-            let right = index < rightComponents.count ? rightComponents[index] : 0
-            if left > right { return .orderedDescending }
-            if left < right { return .orderedAscending }
-        }
-
-        return .orderedSame
-    }
-
-    private static func numericComponents(from version: String) -> [Int] {
-        var trimmed = version
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        while let first = trimmed.first, first == "v" || first == "V" {
-            trimmed.removeFirst()
-        }
-
-        return trimmed
-            .split { !$0.isNumber }
-            .compactMap { Int($0) }
-    }
-}
-
-enum NotificationPermissionState: String, Equatable {
-    case notDetermined
-    case denied
-    case authorized
-    case provisional
-    case unknown
-
-    var displayName: String {
-        switch self {
-        case .notDetermined:
-            return "Not requested"
-        case .denied:
-            return "Disabled"
-        case .authorized:
-            return "Allowed"
-        case .provisional:
-            return "Quietly allowed"
-        case .unknown:
-            return "Unknown"
-        }
-    }
-
-    init(_ authorizationStatus: UNAuthorizationStatus) {
-        switch authorizationStatus {
-        case .notDetermined:
-            self = .notDetermined
-        case .denied:
-            self = .denied
-        case .authorized:
-            self = .authorized
-        case .provisional:
-            self = .provisional
-        @unknown default:
-            self = .unknown
-        }
-    }
-}
-
-private final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
-    static let shared = NotificationPresenter()
-
-    private override init() {}
-
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        completionHandler([.banner, .list, .sound, .badge])
-    }
-}
-
 struct ActivityEntry: Identifiable, Equatable {
     enum Level: String {
         case note
@@ -339,14 +195,22 @@ final class AppModel: ObservableObject {
     @Published var activity: [ActivityEntry] = []
     @Published var notificationPermission: NotificationPermissionState = .notDetermined
     @Published var notificationDeliveryStatus = "No notifications sent yet."
+    @Published private(set) var notificationPreferences: [NotificationEvent: Bool] = [:]
     @Published var appUpdateCheckInProgress = false
+    @Published var appUpdateDownloadInProgress = false
     @Published var appUpdateStatus = "No app update check has run yet."
     @Published var latestAppUpdate: AppUpdateInfo?
     @Published var quarantineItems: [QuarantineItem] = []
     @Published var schedules: [ScanSchedule] = []
+    @Published private(set) var launchAgentStatuses: [UUID: LaunchAgentStatus] = [:]
     @Published var newScheduleIntervalMinutes = 1440
-    @Published var realTimeWatchEnabled = false
+    @Published var folderWatchEnabled = false
+    @Published var folderWatchStatus = "Off"
     @Published var watchedURL: URL?
+    @Published var fullDiskAccessState: FullDiskAccessState = .unknown
+    @Published var automaticDefinitionUpdatesEnabled: Bool
+    @Published var persistenceStatus = "Storage ready."
+    @Published var showsFirstRunAssistant: Bool
     @Published var systemMetrics: SystemMetrics = .empty
     @Published var scannerPath: String
     @Published var daemonScannerPath: String
@@ -362,14 +226,20 @@ final class AppModel: ObservableObject {
     private let fileManager: FileManager
     private let launchAgentManager: LaunchAgentManager
     private let bookmarkStore: SecurityScopedBookmarkStore
+    private let storage: AppStorageStore
+    private let quarantineManager: QuarantineManager
+    private let appUpdateService: AppUpdateService
     private var scanTask: Task<Void, Never>?
     private var engineUpdateTask: Task<Void, Never>?
-    private var watchSource: DispatchSourceFileSystemObject?
-    private var watchDescriptor: CInt = -1
-    private var lastWatchScanAt: Date?
+    private var folderWatcher: FolderWatcher?
+    private var folderWatchDebounceTask: Task<Void, Never>?
+    private var folderWatchHasPendingChanges = false
     private var scheduleTimer: Timer?
     private var metricsTimer: Timer?
     private var automaticAppUpdateCheckStarted = false
+    private var reportReloadInProgress = false
+    private var reportStateRevision = 0
+    private var surfacedReportWarnings: Set<String> = []
 
     init(
         service: ClamAVService = ClamAVService(),
@@ -383,6 +253,13 @@ final class AppModel: ObservableObject {
         self.fileManager = fileManager
         self.launchAgentManager = launchAgentManager
         self.bookmarkStore = bookmarkStore
+        storage = AppStorageStore(fileManager: fileManager)
+        quarantineManager = QuarantineManager(
+            fileManager: fileManager,
+            storage: AppStorageStore(fileManager: fileManager)
+        )
+        appUpdateService = AppUpdateService()
+        showsFirstRunAssistant = !defaults.bool(forKey: DefaultsKey.completedOnboarding)
         scannerPath = defaults.string(forKey: DefaultsKey.scannerPath) ?? ""
         daemonScannerPath = defaults.string(forKey: DefaultsKey.daemonScannerPath) ?? ""
         daemonPath = defaults.string(forKey: DefaultsKey.daemonPath) ?? ""
@@ -400,9 +277,20 @@ final class AppModel: ObservableObject {
         if let savedRecursiveScan = defaults.object(forKey: DefaultsKey.recursiveScan) as? Bool {
             recursiveScan = savedRecursiveScan
         }
+        if let savedAutomaticUpdates = defaults.object(
+            forKey: DefaultsKey.automaticDefinitionUpdatesEnabled
+        ) as? Bool {
+            automaticDefinitionUpdatesEnabled = savedAutomaticUpdates
+        } else {
+            automaticDefinitionUpdatesEnabled = true
+        }
         advancedOptionsEnabled = defaults.bool(forKey: DefaultsKey.advancedOptionsEnabled)
         if selectedBackend == .yara, !advancedOptionsEnabled {
             selectedBackend = .clamscan
+        }
+        let initialProfiles = ScanProfile.available(for: selectedBackend)
+        if let first = initialProfiles.first, !initialProfiles.contains(selectedProfile) {
+            selectedProfile = first
         }
         scanTarget = bookmarkStore.resolve(.scanTarget)
         if let databaseBookmark = bookmarkStore.resolve(.databaseDirectory) {
@@ -411,14 +299,36 @@ final class AppModel: ObservableObject {
         if let yaraRulesBookmark = bookmarkStore.resolve(.yaraRulesDirectory) {
             yaraRulesPath = yaraRulesBookmark.path
         }
-        reports = Self.loadReports(fileManager: fileManager)
-        quarantineItems = Self.loadQuarantineItems(fileManager: fileManager)
-        schedules = Self.loadSchedules(fileManager: fileManager)
+        for event in NotificationEvent.allCases {
+            if defaults.object(forKey: event.defaultsKey) == nil {
+                notificationPreferences[event] = event.defaultEnabled
+            } else {
+                notificationPreferences[event] = defaults.bool(forKey: event.defaultsKey)
+            }
+        }
+        var startupStorageWarnings: [String] = []
+        do {
+            quarantineItems = try storage.loadQuarantineItems()
+        } catch {
+            startupStorageWarnings.append("Could not load quarantine records: \(error.localizedDescription)")
+        }
+        do {
+            schedules = try storage.loadSchedules()
+        } catch {
+            startupStorageWarnings.append("Could not load schedules: \(error.localizedDescription)")
+        }
         systemMetrics = SystemMetrics.current(fileManager: fileManager)
 
-        prepareNotifications()
+        configureNotifications()
         addActivity("ClamAV Studio opened.", level: .note)
+        for warning in startupStorageWarnings {
+            addActivity(warning, level: .warning)
+            persistenceStatus = warning
+        }
         startTimers()
+        refreshLaunchAgentStatuses()
+        reloadReports()
+        checkFullDiskAccess()
     }
 
     var latestReport: ScanReport? {
@@ -426,11 +336,15 @@ final class AppModel: ObservableObject {
     }
 
     var latestFindings: [ThreatFinding] {
-        latestReport?.findings ?? []
+        latestReport?.malwareFindings ?? []
     }
 
     var quarantinedOriginalPaths: Set<String> {
         Set(quarantineItems.map(\.originalPath))
+    }
+
+    var canClearHistory: Bool {
+        !reports.isEmpty && !workState.isBusy
     }
 
     var canStartScan: Bool {
@@ -454,7 +368,7 @@ final class AppModel: ObservableObject {
     }
 
     var canCheckForAppUpdates: Bool {
-        !appUpdateCheckInProgress
+        !appUpdateCheckInProgress && !appUpdateDownloadInProgress
     }
 
     var appUpdateReleaseURLToOpen: URL? {
@@ -498,7 +412,7 @@ final class AppModel: ObservableObject {
 
     var setupPrimaryActionTitle: String {
         if !installation.canScan {
-            return canInstallClamAVWithHomebrew ? "Install ClamAV" : "Copy Install Command"
+            return preferredInstallManager != nil ? "Install ClamAV" : "Get Homebrew"
         }
 
         if !definitionReadiness.canScanWithClamAV {
@@ -513,7 +427,7 @@ final class AppModel: ObservableObject {
             return "Choose Target"
         }
 
-        return "Refresh"
+        return "Setup Complete"
     }
 
     var selectedScanExecutable: URL? {
@@ -524,8 +438,119 @@ final class AppModel: ObservableObject {
         advancedOptionsEnabled ? ScanBackend.allCases : [.clamscan, .clamdscan]
     }
 
+    var availableProfiles: [ScanProfile] {
+        ScanProfile.available(for: selectedBackend)
+    }
+
     var effectiveBackend: ScanBackend {
         selectedBackend
+    }
+
+    var yaraRulesAreConfigured: Bool {
+        guard advancedOptionsEnabled, installation.yara != nil, let source = url(from: yaraRulesPath) else {
+            return false
+        }
+        guard let files = try? service.resolveYaraRuleFiles(source: source) else {
+            return false
+        }
+        return !files.isEmpty
+    }
+
+    var yaraRuleFileCount: Int {
+        guard let source = url(from: yaraRulesPath) else { return 0 }
+        return (try? service.resolveYaraRuleFiles(source: source).count) ?? 0
+    }
+
+    var definitionFreshness: DefinitionFreshness {
+        definitionReadiness.freshness()
+    }
+
+    var definitionLastUpdatedText: String {
+        guard let date = definitionReadiness.latestUpdateAt else {
+            return "Update date unavailable"
+        }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    var menuBarDefinitionLastUpdatedText: String {
+        guard definitionReadiness.latestUpdateAt != nil else {
+            return "Definition update date unavailable"
+        }
+        return "Last updated \(definitionLastUpdatedText)"
+    }
+
+    var menuBarNeedsDefinitionAttention: Bool {
+        switch definitionFreshness {
+        case .current:
+            return false
+        case .aging, .stale, .unknown, .unavailable:
+            return true
+        }
+    }
+
+    var menuBarAccessibilityLabel: String {
+        "ClamAV Studio. \(definitionReadiness.statusMessage)."
+    }
+
+    var nextScheduledScan: Date? {
+        schedules
+            .filter(\.isEnabled)
+            .map(\.nextRunAt)
+            .min()
+    }
+
+    var itemsNeedingAttention: Int {
+        var count = setupSteps.filter { !$0.isComplete }.count
+        if latestReport?.outcome == .incomplete || latestReport?.outcome == .failed {
+            count += 1
+        }
+        count += quarantineItems.count
+        return count
+    }
+
+    var setupPrimaryActionEnabled: Bool {
+        setupNeedsAttention && !workState.isBusy
+    }
+
+    func notificationIsEnabled(_ event: NotificationEvent) -> Bool {
+        notificationPreferences[event] ?? event.defaultEnabled
+    }
+
+    func setNotification(_ event: NotificationEvent, enabled: Bool) {
+        notificationPreferences[event] = enabled
+        defaults.set(enabled, forKey: event.defaultsKey)
+    }
+
+    func setAutomaticDefinitionUpdates(_ enabled: Bool) {
+        automaticDefinitionUpdatesEnabled = enabled
+        defaults.set(enabled, forKey: DefaultsKey.automaticDefinitionUpdatesEnabled)
+        if enabled {
+            runAutomaticDefinitionUpdateIfNeeded()
+        }
+    }
+
+    func completeFirstRun() {
+        defaults.set(true, forKey: DefaultsKey.completedOnboarding)
+        showsFirstRunAssistant = false
+        checkForAppUpdatesOnLaunch()
+    }
+
+    func postponeFirstRun() {
+        showsFirstRunAssistant = false
+        checkForAppUpdatesOnLaunch()
+    }
+
+    func dismissFailure() {
+        if case .failed = workState {
+            workState = .idle
+        }
+    }
+
+    func selectedBackendDidChange() {
+        if let first = availableProfiles.first, !availableProfiles.contains(selectedProfile) {
+            selectedProfile = first
+        }
+        saveSettings()
     }
 
     var selectedBackendCanScan: Bool {
@@ -535,12 +560,12 @@ final class AppModel: ObservableObject {
         case .clamdscan:
             return definitionReadiness.canScanWithClamAV && daemonReadiness.canScan
         case .yara:
-            return true
+            return yaraRulesAreConfigured
         }
     }
 
-    var canInstallClamAVWithHomebrew: Bool {
-        !installation.canScan && homebrewPackageManager != nil
+    var canInstallClamAV: Bool {
+        !installation.canScan && preferredInstallManager != nil
     }
 
     var daemonSetupServiceManagers: [PackageManagerInstallation] {
@@ -581,20 +606,40 @@ final class AppModel: ObservableObject {
             return workState.statusText
         }
 
-        if latestReport?.foundThreats == true {
+        if let latestReport,
+           latestReport.outcome == .threatsFound,
+           !latestReport.ignoredMalwareFindings.isEmpty,
+           latestReport.unreviewedMalwareFindings.isEmpty {
+            return latestReport.ignoredMalwareFindings.count == 1
+                ? "Finding ignored"
+                : "Findings ignored"
+        }
+
+        switch latestReport?.outcome {
+        case .threatsFound:
             return "Review findings"
+        case .incomplete:
+            return "Scan incomplete"
+        case .failed:
+            return "Latest scan failed"
+        case .noThreatsFound, .none:
+            break
         }
 
         if installation.canScan && selectedScanExecutable == nil {
             return "\(selectedBackend.displayName) missing"
         }
 
-        if installation.canScan && !definitionReadiness.canScanWithClamAV {
+        if selectedBackend != .yara && installation.canScan && !definitionReadiness.canScanWithClamAV {
             return "Setup needed"
         }
 
         if selectedBackend == .clamdscan && !daemonReadiness.canScan {
             return "Daemon setup needed"
+        }
+
+        if definitionFreshness == .stale {
+            return "Definitions out of date"
         }
 
         return installation.canScan ? "Ready" : "ClamAV missing"
@@ -609,19 +654,27 @@ final class AppModel: ObservableObject {
             return "exclamationmark.triangle.fill"
         }
 
-        if latestReport?.foundThreats == true {
+        if latestReport?.outcome == .threatsFound {
             return "exclamationmark.shield.fill"
+        }
+
+        if latestReport?.outcome == .incomplete || latestReport?.outcome == .failed {
+            return "exclamationmark.triangle.fill"
         }
 
         if installation.canScan && selectedScanExecutable == nil {
             return "exclamationmark.triangle.fill"
         }
 
-        if installation.canScan && !definitionReadiness.canScanWithClamAV {
+        if selectedBackend != .yara && installation.canScan && !definitionReadiness.canScanWithClamAV {
             return "exclamationmark.triangle.fill"
         }
 
         if selectedBackend == .clamdscan && !daemonReadiness.canScan {
+            return "exclamationmark.triangle.fill"
+        }
+
+        if definitionFreshness == .stale {
             return "exclamationmark.triangle.fill"
         }
 
@@ -645,10 +698,26 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func prepareNotifications() {
-        UNUserNotificationCenter.current().delegate = NotificationPresenter.shared
-        requestNotificationPermission()
+    func configureNotifications() {
+        NotificationPresenter.shared.configure()
+        NotificationPresenter.shared.responseHandler = { [weak self] route in
+            Task { @MainActor in
+                switch route {
+                case .scanResults:
+                    self?.selection = .scan
+                case .quarantine:
+                    self?.selection = .quarantine
+                case .settings:
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
         refreshNotificationSettings()
+    }
+
+    func enableNotifications() {
+        requestNotificationPermission()
     }
 
     func chooseScanTarget() {
@@ -664,6 +733,9 @@ final class AppModel: ObservableObject {
         scanTarget = url
         bookmarkStore.save(url, for: .scanTarget)
         addActivity("Selected \(url.lastPathComponent) for scanning.", level: .note)
+        if folderWatchEnabled {
+            startFolderWatch()
+        }
     }
 
     func chooseScannerExecutable() {
@@ -703,7 +775,25 @@ final class AppModel: ObservableObject {
     }
 
     func chooseYaraRulesDirectory() {
-        chooseDirectory(title: "Choose YARA Rules", keyPath: \.yaraRulesPath, bookmarkKey: .yaraRulesDirectory)
+        let panel = NSOpenPanel()
+        panel.title = "Choose YARA Rule File or Folder"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.allowedContentTypes = [.data]
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let rules = try service.resolveYaraRuleFiles(source: url)
+            yaraRulesPath = url.path
+            bookmarkStore.save(url, for: .yaraRulesDirectory)
+            saveSettings()
+            addActivity("Selected \(rules.count) YARA rule file(s).", level: .success)
+        } catch {
+            fail(error.localizedDescription)
+        }
     }
 
     func chooseClamdConfiguration() {
@@ -730,7 +820,6 @@ final class AppModel: ObservableObject {
         databasePath = ""
         yaraRulesPath = ""
         clamdConfigPath = ""
-        bookmarkStore.clear(.scanTarget)
         bookmarkStore.clear(.databaseDirectory)
         bookmarkStore.clear(.yaraRulesDirectory)
         saveSettings()
@@ -770,10 +859,10 @@ final class AppModel: ObservableObject {
         guard !workState.isBusy else { return }
 
         if !installation.canScan {
-            if canInstallClamAVWithHomebrew {
+            if preferredInstallManager != nil {
                 installClamAVWithHomebrew()
             } else {
-                copyInstallCommand()
+                openHomebrewInstallGuide()
             }
             return
         }
@@ -793,36 +882,45 @@ final class AppModel: ObservableObject {
             return
         }
 
-        refreshInstallation()
-        addActivity("Setup check completed.", level: .success)
+        addActivity("Setup is already complete.", level: .success)
     }
 
     func installClamAVWithHomebrew() {
         guard !workState.isBusy else { return }
-        guard let homebrew = homebrewPackageManager else {
-            copyInstallCommand()
+        guard let packageManager = preferredInstallManager else {
+            openHomebrewInstallGuide()
             return
         }
 
-        let command = "\(homebrew.executable.path) install clamav"
+        let command = "\(packageManager.executable.path) install clamav"
         guard confirm(
             title: "Install ClamAV?",
-            message: "Run \(command)"
+            message: "ClamAV Studio will ask \(packageManager.kind.displayName) to install the scanner and updater.\n\n\(command)"
         ) else {
             return
         }
 
         workState = .installing
         setupTranscript = "Install command:\n\(command)\n\n"
-        addActivity("Started ClamAV install with Homebrew.", level: .note)
+        addActivity("Started ClamAV install with \(packageManager.kind.displayName).", level: .note)
 
         Task {
             do {
-                let result = try await service.installClamAV(
-                    packageManager: homebrew
-                ) { line in
-                    Task { @MainActor in
-                        self.setupTranscript += "\(line)\n"
+                let result: CommandResult
+                if packageManager.kind == .macPorts {
+                    setupTranscript += "macOS will request administrator approval for MacPorts.\n"
+                    result = try await PrivilegedCommandRunner.run(
+                        executable: packageManager.executable,
+                        arguments: ["install", "clamav"]
+                    )
+                    setupTranscript += result.transcript + "\n"
+                } else {
+                    result = try await service.installClamAV(
+                        packageManager: packageManager
+                    ) { line in
+                        Task { @MainActor in
+                            self.setupTranscript += "\(line)\n"
+                        }
                     }
                 }
 
@@ -835,28 +933,63 @@ final class AppModel: ObservableObject {
                         updateDefinitions()
                     }
                 } else {
-                    workState = .failed("Homebrew install failed.")
-                    addActivity("Homebrew install failed with exit code \(result.terminationStatus): \(result.transcript)", level: .failure)
+                    workState = .failed("\(packageManager.kind.displayName) install failed.")
+                    addActivity("\(packageManager.kind.displayName) install failed with exit code \(result.terminationStatus): \(result.transcript)", level: .failure)
+                    notify(
+                        event: .failure,
+                        title: "ClamAV Install Failed",
+                        body: "\(packageManager.kind.displayName) returned exit code \(result.terminationStatus).",
+                        route: .settings
+                    )
                 }
             } catch {
                 fail("Could not install ClamAV: \(error.localizedDescription)")
+                notify(
+                    event: .failure,
+                    title: "ClamAV Install Failed",
+                    body: error.localizedDescription,
+                    route: .settings
+                )
             }
         }
     }
 
     func copyInstallCommand() {
-        let command = homebrewPackageManager.map { "\($0.executable.path) install clamav" } ?? "brew install clamav"
+        let command = preferredInstallManager.map { "\($0.executable.path) install clamav" } ?? "brew install clamav"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(command, forType: .string)
         addActivity("Copied install command: \(command)", level: .note)
     }
 
+    func openHomebrewInstallGuide() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("brew install clamav", forType: .string)
+        if let url = URL(string: "https://brew.sh") {
+            NSWorkspace.shared.open(url)
+        }
+        setupTranscript = "Opened the official Homebrew website and copied: brew install clamav"
+        addActivity("Opened the Homebrew setup guide and copied the ClamAV install command.", level: .note)
+    }
+
     func checkForAppUpdatesOnLaunch() {
+        guard !showsFirstRunAssistant else { return }
         guard !automaticAppUpdateCheckStarted else { return }
         automaticAppUpdateCheckStarted = true
 
         guard appLatestReleaseAPIURL != nil else {
             appUpdateStatus = "GitHub Releases is not configured for this build."
+            return
+        }
+
+        if let lastCheck = defaults.object(forKey: DefaultsKey.lastAppUpdateCheckAt) as? Date,
+           Date().timeIntervalSince(lastCheck) < 6 * 60 * 60 {
+            appUpdateStatus = "Updates were checked recently."
+            return
+        }
+
+        if let remindAfter = defaults.object(forKey: DefaultsKey.appUpdateRemindAfter) as? Date,
+           remindAfter > Date() {
+            appUpdateStatus = "Update reminder postponed until \(remindAfter.formatted(date: .abbreviated, time: .shortened))."
             return
         }
 
@@ -875,7 +1008,7 @@ final class AppModel: ObservableObject {
         presentResult: Bool = true,
         onlyPresentWhenUpdateAvailable: Bool = false
     ) {
-        guard !appUpdateCheckInProgress else { return }
+        guard !appUpdateCheckInProgress, !appUpdateDownloadInProgress else { return }
         guard let apiURL = appLatestReleaseAPIURL else {
             appUpdateStatus = "GitHub Releases is not configured for this build."
             if presentResult && !onlyPresentWhenUpdateAvailable {
@@ -892,16 +1025,33 @@ final class AppModel: ObservableObject {
 
         Task {
             do {
-                let update = try await fetchLatestAppUpdate(from: apiURL)
+                let update = try await appUpdateService.fetchLatestRelease(
+                    from: apiURL,
+                    currentVersion: currentAppVersion
+                )
                 latestAppUpdate = update
                 appUpdateCheckInProgress = false
+                defaults.set(Date(), forKey: DefaultsKey.lastAppUpdateCheckAt)
                 appUpdateStatus = update.isNewerThanCurrent
                     ? "Version \(update.latestVersion) is available."
                     : "ClamAV Studio is up to date."
                 addActivity("Checked app updates: \(appUpdateStatus)", level: .note)
 
-                if presentResult && (!onlyPresentWhenUpdateAvailable || update.isNewerThanCurrent) {
+                let skippedVersion = defaults.string(forKey: DefaultsKey.skippedAppUpdateVersion)
+                let shouldSuppressSkippedVersion = onlyPresentWhenUpdateAvailable
+                    && skippedVersion == update.latestVersion
+                if presentResult,
+                   !shouldSuppressSkippedVersion,
+                   (!onlyPresentWhenUpdateAvailable || update.isNewerThanCurrent) {
                     presentAppUpdateResult(update)
+                }
+                if update.isNewerThanCurrent {
+                    notify(
+                        event: .appUpdate,
+                        title: "ClamAV Studio Update Available",
+                        body: "Version \(update.latestVersion) is ready to download.",
+                        route: .settings
+                    )
                 }
             } catch {
                 appUpdateCheckInProgress = false
@@ -926,32 +1076,38 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    // Unsigned and ad-hoc builds should not replace themselves in place. The
-    // safe path for now is to check GitHub Releases, explain the result, and
-    // open the official download page when a newer DMG exists.
-    private func fetchLatestAppUpdate(from apiURL: URL) async throws -> AppUpdateInfo {
-        var request = URLRequest(url: apiURL)
-        request.timeoutInterval = 15
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("ClamAV-Studio/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw ClamAVError.commandFailed("GitHub did not return an HTTP response.")
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw ClamAVError.commandFailed("GitHub returned HTTP \(httpResponse.statusCode) while checking for updates.")
+    func downloadLatestAppUpdate() {
+        guard !appUpdateDownloadInProgress else { return }
+        guard let update = latestAppUpdate, let asset = update.diskImage else {
+            presentInformation(
+                title: "Download Not Available",
+                message: "No Apple silicon DMG was attached to this release. The GitHub release page will open instead."
+            )
+            openAppUpdateReleasePage()
+            return
         }
 
-        let release = try JSONDecoder().decode(GitHubReleaseResponse.self, from: data)
-        return AppUpdateInfo(
-            latestVersion: release.tagName,
-            currentVersion: currentAppVersion,
-            releaseName: release.name ?? release.tagName,
-            releaseURL: release.htmlURL,
-            publishedAt: release.publishedAt,
-            releaseNotes: release.body ?? ""
-        )
+        guard let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            fail("The Downloads folder could not be found.")
+            return
+        }
+
+        appUpdateDownloadInProgress = true
+        appUpdateStatus = "Downloading and verifying \(asset.name)..."
+        Task {
+            do {
+                let destination = try await appUpdateService.download(asset, to: downloads)
+                appUpdateDownloadInProgress = false
+                appUpdateStatus = "Verified update downloaded to \(destination.lastPathComponent)."
+                addActivity(appUpdateStatus, level: .success)
+                NSWorkspace.shared.open(destination)
+            } catch {
+                appUpdateDownloadInProgress = false
+                appUpdateStatus = "Update download failed: \(error.localizedDescription)"
+                addActivity(appUpdateStatus, level: .failure)
+                presentInformation(title: "Update Download Failed", message: error.localizedDescription)
+            }
+        }
     }
 
     func startScan() {
@@ -963,7 +1119,8 @@ final class AppModel: ObservableObject {
         source: String,
         profile: ScanProfile? = nil,
         backendOverride: ScanBackend? = nil,
-        recursive: Bool? = nil
+        recursive: Bool? = nil,
+        scheduleID: UUID? = nil
     ) {
         guard !workState.isBusy else { return }
         let requestedBackend = backendOverride ?? effectiveBackend
@@ -991,7 +1148,10 @@ final class AppModel: ObservableObject {
 
         workState = .scanning
         let startedAt = Date()
-        let scanProfile = profile ?? selectedProfile
+        let requestedProfile = profile ?? selectedProfile
+        let scanProfile = ScanProfile.available(for: backend).contains(requestedProfile)
+            ? requestedProfile
+            : ScanProfile.available(for: backend).first ?? .deep
         let shouldScanRecursively = recursive ?? recursiveScan
         liveScan = LiveScanState(target: target, profile: scanProfile, backend: backend, startedAt: startedAt)
         if backend == .clamdscan {
@@ -1007,29 +1167,45 @@ final class AppModel: ObservableObject {
 
         addActivity("\(source) scan started for \(target.lastPathComponent) using \(backend.displayName).", level: .note)
         notify(
+            event: .scanStarted,
             title: "Scan Started",
-            body: "\(target.lastPathComponent) with \(backend.displayName)."
+            body: "\(target.lastPathComponent) with \(backend.displayName).",
+            route: .scanResults
         )
 
         scanTask = Task {
             do {
                 if backend == .clamdscan {
                     liveScan?.statusMessage = "Counting files before handing work to clamd..."
-                    let estimatedFileCount = await Task.detached {
+                    let countTask = Task.detached {
                         Self.estimatedFileCount(for: target, recursive: shouldScanRecursively)
-                    }.value
+                    }
+                    let estimatedFileCount = await withTaskCancellationHandler {
+                        await countTask.value
+                    } onCancel: {
+                        countTask.cancel()
+                    }
                     liveScan?.estimatedFileCount = estimatedFileCount
                     liveScan?.statusMessage = estimatedFileCount.map {
                         "Daemon scan running. \($0) file(s) queued; progress updates depend on clamd output."
                     } ?? "Daemon scan running. Waiting for clamd output."
                 }
 
-                let report: ScanReport
+                var report: ScanReport
                 if backend == .yara {
+                    guard let rulesURL else {
+                        throw ClamAVError.commandFailed("Choose a YARA rule file or folder before scanning.")
+                    }
+                    liveScan?.statusMessage = "Validating YARA rules before scanning..."
+                    let ruleFiles = try await service.validateYaraRules(
+                        source: rulesURL,
+                        executable: scanner
+                    )
+                    liveScan?.statusMessage = "YARA scan running with \(ruleFiles.count) validated rule file(s)."
                     report = try await service.scanYara(
                         target: target,
                         options: YaraScanOptions(
-                            rulesPath: rulesURL ?? URL(fileURLWithPath: yaraRulesPath),
+                            ruleFiles: ruleFiles,
                             recursive: shouldScanRecursively
                         ),
                         executable: scanner
@@ -1050,6 +1226,8 @@ final class AppModel: ObservableObject {
                         }
                     }
                 }
+                report.source = source
+                report.scheduleID = scheduleID
 
                 let wasCancelling = liveScan?.isCancelling == true
                 if targetAccess { target.stopAccessingSecurityScopedResource() }
@@ -1060,28 +1238,67 @@ final class AppModel: ObservableObject {
 
                 if wasCancelling || Task.isCancelled {
                     addActivity("Scan canceled for \(target.lastPathComponent).", level: .warning)
-                    notify(title: "Scan Canceled", body: target.lastPathComponent)
+                    notify(
+                        event: .failure,
+                        title: "Scan Canceled",
+                        body: target.lastPathComponent,
+                        route: .scanResults
+                    )
+                    finishFolderWatchScanCycle()
                     return
                 }
 
                 insertReport(report)
 
-                if report.foundThreats {
-                    addActivity("Scan finished with \(report.findings.count) finding(s).", level: .warning)
-                    notify(title: "Malware Found", body: scanNotificationBody(for: report))
-                } else if report.completedSuccessfully {
-                    addActivity("Scan finished cleanly.", level: .success)
-                    notify(title: "Scan Complete", body: scanNotificationBody(for: report))
-                } else {
+                switch report.outcome {
+                case .threatsFound:
+                    addActivity("Scan finished with \(report.malwareFindings.count) malware finding(s).", level: .warning)
+                    notify(
+                        event: .malware,
+                        title: "Malware Found",
+                        body: scanNotificationBody(for: report),
+                        route: .scanResults
+                    )
+                case .noThreatsFound:
+                    addActivity("Scan finished with no threats found.", level: .success)
+                    notify(
+                        event: .scanCompleted,
+                        title: "Scan Complete",
+                        body: scanNotificationBody(for: report),
+                        route: .scanResults
+                    )
+                case .incomplete:
+                    let errors = report.summary.totalErrors ?? 0
+                    addActivity("Scan finished incomplete with \(errors) error(s) and \(report.coverageFindings.count) coverage alert(s).", level: .warning)
+                    notify(
+                        event: .failure,
+                        title: "Scan Incomplete",
+                        body: scanNotificationBody(for: report),
+                        route: .scanResults
+                    )
+                case .failed:
                     addActivity("Scan failed with exit code \(report.terminationStatus): \(report.diagnosticMessage)", level: .failure)
-                    notify(title: "Scan Failed", body: scanNotificationBody(for: report))
+                    notify(
+                        event: .failure,
+                        title: "Scan Failed",
+                        body: scanNotificationBody(for: report),
+                        route: .scanResults
+                    )
                 }
+                finishFolderWatchScanCycle()
             } catch {
                 if targetAccess { target.stopAccessingSecurityScopedResource() }
                 if rulesAccess { rulesURL?.stopAccessingSecurityScopedResource() }
                 liveScan = nil
                 scanTask = nil
                 fail(error.localizedDescription)
+                notify(
+                    event: .failure,
+                    title: "Scan Failed",
+                    body: error.localizedDescription,
+                    route: .scanResults
+                )
+                finishFolderWatchScanCycle()
             }
         }
     }
@@ -1093,7 +1310,7 @@ final class AppModel: ObservableObject {
         addActivity("Cancel requested for current scan.", level: .warning)
     }
 
-    func updateDefinitions() {
+    func updateDefinitions(source: String = "Manual") {
         guard !workState.isBusy else { return }
         guard let updater = installation.updater else {
             fail("ClamAV definition updater was not found.")
@@ -1101,13 +1318,19 @@ final class AppModel: ObservableObject {
         }
 
         workState = .updating
-        addActivity("Started definition update.", level: .note)
-        notify(title: "Definition Update Started", body: "Checking ClamAV signatures.")
+        defaults.set(Date(), forKey: DefaultsKey.lastDefinitionUpdateCheckAt)
+        addActivity("\(source) definition update started.", level: .note)
+        notify(
+            event: .definitionUpdate,
+            title: "Definition Update Started",
+            body: "Checking ClamAV signatures.",
+            route: .settings
+        )
         let database = installation.signatureDatabase
         let generatedConfigDirectory: URL
 
         do {
-            generatedConfigDirectory = try freshclamSupportDirectory()
+            generatedConfigDirectory = try storage.freshclamDirectory()
         } catch {
             fail("Could not prepare updater configuration: \(error.localizedDescription)")
             return
@@ -1125,7 +1348,6 @@ final class AppModel: ObservableObject {
                     updater: installation.updater,
                     database: installation.signatureDatabase
                 )
-
                 if report.completedSuccessfully {
                     let configSource = report.usedGeneratedConfiguration ? " using generated updater config" : ""
                     addActivity("Definitions updated\(configSource).", level: .success)
@@ -1133,28 +1355,64 @@ final class AppModel: ObservableObject {
                     let updatedDefinitions = updatedDefinitionNames(in: report.transcript)
                     if !foundUpdates.isEmpty {
                         notify(
+                            event: .definitionUpdate,
                             title: "Definition Updates Found",
-                            body: foundUpdates.joined(separator: ", ")
+                            body: foundUpdates.joined(separator: ", "),
+                            route: .settings
                         )
                     }
                     if !updatedDefinitions.isEmpty {
                         notify(
+                            event: .definitionUpdate,
                             title: "Definitions Updated",
-                            body: "\(updatedDefinitions.joined(separator: ", ")) in \(durationText(report.endedAt.timeIntervalSince(report.startedAt)))."
+                            body: "\(updatedDefinitions.joined(separator: ", ")) in \(durationText(report.endedAt.timeIntervalSince(report.startedAt))).",
+                            route: .settings
                         )
                     } else {
                         notify(
+                            event: .definitionUpdate,
                             title: "Definitions Current",
-                            body: "Checked in \(durationText(report.endedAt.timeIntervalSince(report.startedAt)))."
+                            body: "Checked in \(durationText(report.endedAt.timeIntervalSince(report.startedAt))).",
+                            route: .settings
                         )
                     }
-                    refreshInstallation()
+
+                    if daemonReadiness.canScan,
+                       let daemonScanner = installation.daemonScanner {
+                        do {
+                            let reload = try await service.reloadDaemonDefinitions(
+                                daemonScanner: daemonScanner,
+                                configPath: url(from: clamdConfigPath) ?? daemonReadiness.configurationPath
+                            )
+                            if reload.terminationStatus == 0 {
+                                addActivity("The running daemon reloaded the new definitions.", level: .success)
+                            } else {
+                                addActivity("Definitions updated, but clamd did not reload them: \(reload.transcript)", level: .warning)
+                            }
+                        } catch {
+                            addActivity("Definitions updated, but the daemon reload check failed: \(error.localizedDescription)", level: .warning)
+                        }
+                    }
+
+                    let detected = await detectEnvironment()
+                    applyEnvironment(detected)
                 } else {
                     addActivity("Definition update failed with exit code \(report.terminationStatus): \(report.diagnosticMessage)", level: .failure)
-                    notify(title: "Definition Update Failed", body: report.diagnosticMessage)
+                    notify(
+                        event: .failure,
+                        title: "Definition Update Failed",
+                        body: report.diagnosticMessage,
+                        route: .settings
+                    )
                 }
             } catch {
                 fail(error.localizedDescription)
+                notify(
+                    event: .failure,
+                    title: "Definition Update Failed",
+                    body: error.localizedDescription,
+                    route: .settings
+                )
             }
         }
     }
@@ -1211,6 +1469,12 @@ final class AppModel: ObservableObject {
                     guard result.terminationStatus == 0 else {
                         workState = .failed("Daemon service restart failed.")
                         addActivity("Daemon service restart failed with exit code \(result.terminationStatus): \(result.transcript)", level: .failure)
+                        notify(
+                            event: .failure,
+                            title: "Daemon Setup Failed",
+                            body: "The service restart returned exit code \(result.terminationStatus).",
+                            route: .settings
+                        )
                         return
                     }
                 } else {
@@ -1225,13 +1489,24 @@ final class AppModel: ObservableObject {
                     selectedBackend = .clamdscan
                     saveSettings()
                     addActivity("ClamAV daemon is ready.", level: .success)
-                    notify(title: "ClamAV Daemon Ready", body: "Daemon scanning is ready to use.")
+                    notify(
+                        event: .engineUpdate,
+                        title: "ClamAV Daemon Ready",
+                        body: "Daemon scanning is ready to use.",
+                        route: .settings
+                    )
                 } else {
                     workState = .failed(detected.daemonReadiness.statusMessage)
                     addActivity("Daemon setup needs attention: \(detected.daemonReadiness.statusMessage)", level: .warning)
                 }
             } catch {
                 fail("Could not set up ClamAV daemon: \(error.localizedDescription)")
+                notify(
+                    event: .failure,
+                    title: "Daemon Setup Failed",
+                    body: error.localizedDescription,
+                    route: .settings
+                )
             }
         }
     }
@@ -1250,10 +1525,23 @@ final class AppModel: ObservableObject {
                         self.enginePreviewTranscript += "\(line)\n"
                     }
                 }
-                if result.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard result.terminationStatus == 0 else {
+                    fail("Could not check \(plan.packageManager.kind.displayName) for updates: \(result.transcript)")
+                    return
+                }
+
+                if !engineUpdateIsAvailable(
+                    in: result.transcript,
+                    manager: plan.packageManager.kind
+                ) {
                     enginePreviewTranscript += "No outdated ClamAV package reported.\n"
                 } else {
-                    notify(title: "ClamAV Engine Update Found", body: "A package update is available through \(plan.packageManager.kind.displayName).")
+                    notify(
+                        event: .engineUpdate,
+                        title: "ClamAV Engine Update Found",
+                        body: "A package update is available through \(plan.packageManager.kind.displayName).",
+                        route: .settings
+                    )
                 }
             } catch {
                 fail("Could not preview engine update: \(error.localizedDescription)")
@@ -1270,7 +1558,9 @@ final class AppModel: ObservableObject {
 
         guard confirm(
             title: "Update ClamAV Engine?",
-            message: "Run \(plan.updateCommand)"
+            message: plan.packageManager.kind == .macPorts
+                ? "Run \(plan.updateCommand). macOS will request administrator approval because MacPorts installs system-wide."
+                : "Run \(plan.updateCommand)"
         ) else {
             return
         }
@@ -1278,13 +1568,39 @@ final class AppModel: ObservableObject {
         workState = .updating
         engineUpdateTranscript = "Update command:\n\(plan.updateCommand)\n\n"
         addActivity("Started ClamAV engine update with \(plan.packageManager.kind.displayName).", level: .note)
-        notify(title: "Engine Update Started", body: "Updating ClamAV with \(plan.packageManager.kind.displayName).")
+        notify(
+            event: .engineUpdate,
+            title: "Engine Update Started",
+            body: "Updating ClamAV with \(plan.packageManager.kind.displayName).",
+            route: .settings
+        )
 
         engineUpdateTask = Task {
             do {
-                let report = try await service.updateEngine(plan: plan) { line in
-                    Task { @MainActor in
-                        self.engineUpdateTranscript += "\(line)\n"
+                let report: EngineUpdateReport
+                if plan.packageManager.kind == .macPorts {
+                    let startedAt = Date()
+                    engineUpdateTranscript += "macOS will request administrator approval for MacPorts.\n"
+                    let result = try await PrivilegedCommandRunner.run(
+                        executable: plan.packageManager.executable,
+                        arguments: plan.updateArguments
+                    )
+                    engineUpdateTranscript += result.transcript + "\n"
+                    report = EngineUpdateReport(
+                        startedAt: startedAt,
+                        endedAt: Date(),
+                        plan: plan,
+                        terminationStatus: result.terminationStatus,
+                        transcript: result.transcript
+                    )
+                } else {
+                    report = try await service.updateEngine(
+                        plan: plan,
+                        restartService: daemonReadiness.canScan
+                    ) { line in
+                        Task { @MainActor in
+                            self.engineUpdateTranscript += "\(line)\n"
+                        }
                     }
                 }
                 workState = .idle
@@ -1293,17 +1609,34 @@ final class AppModel: ObservableObject {
                 if report.completedSuccessfully {
                     addActivity("ClamAV engine update completed.", level: .success)
                     notify(
+                        event: .engineUpdate,
                         title: "ClamAV Engine Updated",
-                        body: "Finished in \(durationText(report.endedAt.timeIntervalSince(report.startedAt)))."
+                        body: "Finished in \(durationText(report.endedAt.timeIntervalSince(report.startedAt))).",
+                        route: .settings
                     )
-                    refreshInstallation()
+                    let detected = await detectEnvironmentWithDaemonRetry()
+                    applyEnvironment(detected)
                 } else {
                     addActivity("ClamAV engine update finished with exit code \(report.terminationStatus).", level: .failure)
-                    notify(title: "Engine Update Failed", body: "Exit code \(report.terminationStatus).")
+                    let detail = report.serviceTerminationStatus.map {
+                        "The engine updated, but restarting the daemon failed with exit code \($0)."
+                    } ?? "Exit code \(report.terminationStatus)."
+                    notify(
+                        event: .failure,
+                        title: "Engine Update Failed",
+                        body: detail,
+                        route: .settings
+                    )
                 }
             } catch {
                 engineUpdateTask = nil
                 fail("Could not update engine: \(error.localizedDescription)")
+                notify(
+                    event: .failure,
+                    title: "Engine Update Failed",
+                    body: error.localizedDescription,
+                    route: .settings
+                )
             }
         }
     }
@@ -1318,11 +1651,61 @@ final class AppModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            try formattedReport(report).write(to: url, atomically: true, encoding: .utf8)
+            try SupportReportBuilder.scanReport(report).write(to: url, atomically: true, encoding: .utf8)
             addActivity("Exported scan report.", level: .success)
         } catch {
             fail("Could not export report: \(error.localizedDescription)")
         }
+    }
+
+    func clearHistory() {
+        guard canClearHistory else { return }
+
+        let reportCount = reports.count
+        let reportNoun = reportCount == 1 ? "report" : "reports"
+        guard confirm(
+            title: "Clear Scan History?",
+            message: "Permanently remove \(reportCount) saved scan \(reportNoun)? Quarantined files and their records will not be changed. This cannot be undone."
+        ) else {
+            return
+        }
+
+        // Invalidate any background reload that started before the deletion.
+        // Otherwise its stale snapshot could briefly put removed reports back.
+        reportStateRevision &+= 1
+        do {
+            try storage.clearReports()
+            reports.removeAll()
+            surfacedReportWarnings.removeAll()
+            persistenceStatus = "Scan history cleared."
+            addActivity("Cleared \(reportCount) saved scan \(reportNoun).", level: .note)
+        } catch {
+            if let current = try? storage.loadReports() {
+                reports = current.reports
+            }
+            let message = "Could not fully clear scan history: \(error.localizedDescription)"
+            persistenceStatus = message
+            fail(message)
+        }
+    }
+
+    func ignoreFinding(_ finding: ThreatFinding) {
+        guard !finding.isIgnored else { return }
+
+        let sourceName = URL(fileURLWithPath: finding.filePath).lastPathComponent
+        guard confirm(
+            title: "Ignore Detection?",
+            message: "Leave \(sourceName) in place and mark this result ignored? No exclusion will be created, so future scans can still detect it."
+        ) else {
+            return
+        }
+
+        updateIgnoredState(for: finding, ignoredAt: Date())
+    }
+
+    func reviewFindingAgain(_ finding: ThreatFinding) {
+        guard finding.isIgnored else { return }
+        updateIgnoredState(for: finding, ignoredAt: nil)
     }
 
     func exportDiagnostics() {
@@ -1335,7 +1718,7 @@ final class AppModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         do {
-            try diagnosticsReport().write(to: url, atomically: true, encoding: .utf8)
+            try SupportReportBuilder.diagnostics(for: self).write(to: url, atomically: true, encoding: .utf8)
             addActivity("Exported diagnostics report.", level: .success)
         } catch {
             fail("Could not export diagnostics: \(error.localizedDescription)")
@@ -1350,34 +1733,35 @@ final class AppModel: ObservableObject {
             return
         }
 
-        guard fileManager.fileExists(atPath: sourceURL.path) else {
-            fail("The selected finding no longer exists at its original path.")
-            return
-        }
-
         guard confirm(
             title: "Quarantine Item?",
-            message: "Move \(sourceURL.lastPathComponent) to ClamAV Studio quarantine."
+            message: "Move \(sourceURL.lastPathComponent) into locked ClamAV Studio storage. Its checksum and original location will be recorded before it is made non-executable."
         ) else {
             return
         }
 
         do {
-            let directory = try quarantineDirectory()
-            let destinationURL = directory.appendingPathComponent("\(UUID().uuidString)-\(sourceURL.lastPathComponent)")
-            try fileManager.moveItem(at: sourceURL, to: destinationURL)
-
-            let item = QuarantineItem(
-                originalPath: sourceURL.path,
-                quarantinedPath: destinationURL.path,
-                signature: finding.signature
+            let reportID = reports.first {
+                $0.findings.contains(where: { $0.id == finding.id })
+            }?.id
+            let item = try quarantineManager.quarantine(
+                finding: finding,
+                scanReportID: reportID
             )
             quarantineItems.insert(item, at: 0)
-            try saveQuarantineItems()
+            do {
+                try storage.saveQuarantineItems(quarantineItems)
+            } catch {
+                try? quarantineManager.restore(item, to: sourceURL)
+                quarantineItems.removeAll { $0.id == item.id }
+                throw error
+            }
             addActivity("Quarantined \(sourceURL.lastPathComponent).", level: .success)
             notify(
+                event: .malware,
                 title: "Item Quarantined",
-                body: "\(sourceURL.lastPathComponent) was moved to quarantine."
+                body: "\(sourceURL.lastPathComponent) was moved to locked quarantine.",
+                route: .quarantine
             )
         } catch {
             fail("Could not quarantine item: \(error.localizedDescription)")
@@ -1385,39 +1769,52 @@ final class AppModel: ObservableObject {
     }
 
     func restore(_ item: QuarantineItem) {
-        guard fileManager.fileExists(atPath: item.quarantinedPath) else {
+        let integrity = quarantineManager.integrity(of: item)
+        guard integrity != .missing else {
             removeQuarantineRecord(item)
             fail("Quarantined file was not found; record removed.")
             return
         }
-
-        guard !fileManager.fileExists(atPath: item.originalPath) else {
-            fail("Restore target already exists at the original path.")
+        guard integrity != .changed else {
+            fail("This quarantined item failed its checksum check and cannot be restored.")
             return
         }
 
+        let panel = NSSavePanel()
+        panel.title = "Restore Quarantined Item"
+        panel.prompt = "Restore"
+        panel.directoryURL = item.originalURL.deletingLastPathComponent()
+        panel.nameFieldStringValue = item.originalURL.lastPathComponent
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        let verificationDetail = integrity == .legacyUnverified
+            ? " This older record has no saved checksum, so verify it again after restoring."
+            : " Its SHA-256 checksum has been verified."
         guard confirm(
             title: "Restore Item?",
-            message: "Move \(item.originalURL.lastPathComponent) back to its original location."
+            message: "Restore \(item.originalURL.lastPathComponent) to \(destination.path)?\(verificationDetail) Only restore a file when you understand why it was detected."
         ) else {
             return
         }
 
         do {
-            try fileManager.createDirectory(
-                at: item.originalURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try fileManager.moveItem(at: item.quarantinedURL, to: item.originalURL)
-            removeQuarantineRecord(item)
-            addActivity("Restored \(item.originalURL.lastPathComponent).", level: .success)
+            guard removeQuarantineRecord(item) else { return }
+            do {
+                try quarantineManager.restore(item, to: destination)
+            } catch {
+                quarantineItems.insert(item, at: 0)
+                try? storage.saveQuarantineItems(quarantineItems)
+                throw error
+            }
+            addActivity("Restored \(item.originalURL.lastPathComponent) to \(destination.path).", level: .warning)
         } catch {
             fail("Could not restore item: \(error.localizedDescription)")
         }
     }
 
-    func reveal(_ item: QuarantineItem) {
-        NSWorkspace.shared.activateFileViewerSelecting([item.quarantinedURL])
+    func quarantineIntegrity(of item: QuarantineItem) -> QuarantineIntegrity {
+        quarantineManager.integrity(of: item)
     }
 
     func deletePermanently(_ item: QuarantineItem) {
@@ -1429,10 +1826,14 @@ final class AppModel: ObservableObject {
         }
 
         do {
-            if fileManager.fileExists(atPath: item.quarantinedPath) {
-                try fileManager.removeItem(at: item.quarantinedURL)
+            guard removeQuarantineRecord(item) else { return }
+            do {
+                try quarantineManager.delete(item)
+            } catch {
+                quarantineItems.insert(item, at: 0)
+                try? storage.saveQuarantineItems(quarantineItems)
+                throw error
             }
-            removeQuarantineRecord(item)
             addActivity("Deleted quarantined item \(item.originalURL.lastPathComponent).", level: .warning)
         } catch {
             fail("Could not delete quarantined item: \(error.localizedDescription)")
@@ -1455,20 +1856,53 @@ final class AppModel: ObservableObject {
 
         let schedule = ScanSchedule(
             targetPath: target.path,
-            profile: selectedProfile,
+            profile: availableProfiles.contains(selectedProfile)
+                ? selectedProfile
+                : availableProfiles.first ?? .deep,
             backend: effectiveBackend,
             recursive: recursiveScan,
             intervalMinutes: newScheduleIntervalMinutes
         )
         schedules.insert(schedule, at: 0)
-        saveSchedules()
-        addActivity("Scheduled \(target.lastPathComponent) every \(newScheduleIntervalMinutes) minute(s).", level: .success)
+        if persistSchedules() {
+            refreshLaunchAgentStatus(for: schedule)
+            addActivity("Scheduled \(target.lastPathComponent) every \(newScheduleIntervalMinutes) minute(s).", level: .success)
+        }
     }
 
     func toggleSchedule(_ schedule: ScanSchedule) {
         guard let index = schedules.firstIndex(where: { $0.id == schedule.id }) else { return }
-        schedules[index].isEnabled.toggle()
-        saveSchedules()
+        let enabling = !schedules[index].isEnabled
+
+        do {
+            if let status = launchAgentStatus(for: schedule), status.isInstalled {
+                if enabling {
+                    try launchAgentManager.load(schedule: schedule)
+                } else {
+                    try launchAgentManager.unload(schedule: schedule)
+                }
+            }
+            schedules[index].isEnabled = enabling
+            guard persistSchedules() else {
+                schedules[index].isEnabled.toggle()
+                if let status = launchAgentStatus(for: schedule), status.isInstalled {
+                    if enabling {
+                        try? launchAgentManager.unload(schedule: schedule)
+                    } else {
+                        try? launchAgentManager.load(schedule: schedule)
+                    }
+                }
+                return
+            }
+            addActivity(
+                "\(enabling ? "Enabled" : "Paused") schedule for \(schedule.title).",
+                level: .success
+            )
+            refreshLaunchAgentStatus(for: schedules[index])
+        } catch {
+            refreshLaunchAgentStatus(for: schedule)
+            fail("Could not \(enabling ? "enable" : "pause") the schedule: \(error.localizedDescription)")
+        }
     }
 
     func runScheduleNow(_ schedule: ScanSchedule) {
@@ -1479,22 +1913,66 @@ final class AppModel: ObservableObject {
             source: "Scheduled",
             profile: schedule.profile,
             backendOverride: schedule.backend,
-            recursive: schedule.recursive
+            recursive: schedule.recursive,
+            scheduleID: schedule.id
         )
     }
 
     func deleteSchedule(_ schedule: ScanSchedule) {
-        try? launchAgentManager.uninstall(schedule: schedule)
-        schedules.removeAll { $0.id == schedule.id }
-        saveSchedules()
-        addActivity("Removed schedule for \(schedule.title).", level: .note)
+        guard confirm(
+            title: "Delete Schedule?",
+            message: "Remove the saved schedule for \(schedule.title) and uninstall its background agent, if present. Existing scan history will be kept."
+        ) else {
+            return
+        }
+
+        let agentWasInstalled = launchAgentStatus(for: schedule)?.isInstalled == true
+        do {
+            try launchAgentManager.uninstall(schedule: schedule)
+            guard let index = schedules.firstIndex(where: { $0.id == schedule.id }) else { return }
+            let removedSchedule = schedules.remove(at: index)
+            launchAgentStatuses.removeValue(forKey: schedule.id)
+            guard persistSchedules() else {
+                schedules.insert(removedSchedule, at: index)
+                refreshLaunchAgentStatus(for: removedSchedule)
+                if agentWasInstalled {
+                    fail("The saved schedule was kept, but its background agent was removed. Install the agent again after storage is available.")
+                }
+                return
+            }
+            addActivity("Removed schedule for \(schedule.title).", level: .note)
+        } catch {
+            fail("Could not remove the background schedule: \(error.localizedDescription)")
+        }
     }
 
     func launchAgentStatus(for schedule: ScanSchedule) -> LaunchAgentStatus? {
-        try? launchAgentManager.status(for: schedule)
+        launchAgentStatuses[schedule.id]
+    }
+
+    private func refreshLaunchAgentStatus(for schedule: ScanSchedule) {
+        if let status = try? launchAgentManager.status(for: schedule) {
+            launchAgentStatuses[schedule.id] = status
+        } else {
+            launchAgentStatuses.removeValue(forKey: schedule.id)
+        }
+    }
+
+    private func refreshLaunchAgentStatuses() {
+        var statuses: [UUID: LaunchAgentStatus] = [:]
+        for schedule in schedules {
+            if let status = try? launchAgentManager.status(for: schedule) {
+                statuses[schedule.id] = status
+            }
+        }
+        launchAgentStatuses = statuses
     }
 
     func installLaunchAgent(for schedule: ScanSchedule) {
+        guard Bundle.main.bundleURL.path.hasPrefix("/Applications/") else {
+            fail("Move ClamAV Studio to Applications before installing a background schedule. This keeps the schedule working after a DMG is ejected.")
+            return
+        }
         guard let cliExecutable = cliExecutableURL() else {
             fail("ClamAVStudioCLI was not found. Build the app bundle with Scripts/build-app.sh first.")
             return
@@ -1507,23 +1985,33 @@ final class AppModel: ObservableObject {
             fail("Background agent cannot be installed: \(readinessIssue)")
             return
         }
+        guard confirm(
+            title: "Install Background Schedule?",
+            message: "macOS will run this scan even when the ClamAV Studio window is closed. Protected folders may require Full Disk Access, and the embedded scanner path must remain installed in Applications."
+        ) else {
+            return
+        }
 
         do {
-            let plistURL = try launchAgentManager.install(
+            _ = try launchAgentManager.install(
                 schedule: schedule,
                 cliExecutable: cliExecutable,
                 scannerExecutable: installation.executable(for: schedule.backend),
                 databasePath: installation.signatureDatabase,
                 clamdConfigPath: schedule.backend == .clamdscan ? (url(from: clamdConfigPath) ?? daemonReadiness.configurationPath) : nil,
                 yaraRulesPath: url(from: yaraRulesPath),
-                outputURL: try reportsURL()
+                outputDirectory: try storage.reportsDirectory(),
+                notifyOnCompletion: notificationIsEnabled(.scanCompleted),
+                notifyOnMalware: notificationIsEnabled(.malware),
+                notifyOnFailure: notificationIsEnabled(.failure)
             )
-            do {
-                try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", plistURL.path])
+            if schedule.isEnabled {
+                try launchAgentManager.load(schedule: schedule)
                 addActivity("Installed and loaded LaunchAgent for \(schedule.title).", level: .success)
-            } catch {
-                addActivity("Installed LaunchAgent at \(plistURL.path), but launchctl did not load it: \(error.localizedDescription)", level: .warning)
+            } else {
+                addActivity("Installed a paused background schedule for \(schedule.title).", level: .success)
             }
+            refreshLaunchAgentStatus(for: schedule)
         } catch {
             fail("Could not install LaunchAgent: \(error.localizedDescription)")
         }
@@ -1531,23 +2019,21 @@ final class AppModel: ObservableObject {
 
     func uninstallLaunchAgent(for schedule: ScanSchedule) {
         do {
-            if let status = launchAgentStatus(for: schedule) {
-                _ = try? runLaunchctl(arguments: ["bootout", "gui/\(getuid())", status.plistURL.path])
-            }
             try launchAgentManager.uninstall(schedule: schedule)
+            refreshLaunchAgentStatus(for: schedule)
             addActivity("Removed LaunchAgent for \(schedule.title).", level: .success)
         } catch {
             fail("Could not remove LaunchAgent: \(error.localizedDescription)")
         }
     }
 
-    func setRealTimeWatch(_ enabled: Bool) {
-        realTimeWatchEnabled = enabled
-        enabled ? startRealTimeWatch() : stopRealTimeWatch()
+    func setFolderWatch(_ enabled: Bool) {
+        folderWatchEnabled = enabled
+        enabled ? startFolderWatch() : stopFolderWatch()
     }
 
     func revealSupportDirectory() {
-        guard let directory = try? supportDirectory() else { return }
+        guard let directory = try? storage.supportDirectory() else { return }
         NSWorkspace.shared.activateFileViewerSelecting([directory])
     }
 
@@ -1563,6 +2049,11 @@ final class AppModel: ObservableObject {
         packageManagers.first { $0.kind == .homebrew }
     }
 
+    private var preferredInstallManager: PackageManagerInstallation? {
+        homebrewPackageManager
+            ?? packageManagers.first { $0.kind == .macPorts }
+    }
+
     private var scannerSetupStep: SetupStep {
         if installation.canScan {
             let path = installation.scanner?.path ?? installation.daemonScanner?.path ?? "Detected"
@@ -1576,11 +2067,11 @@ final class AppModel: ObservableObject {
             )
         }
 
-        if canInstallClamAVWithHomebrew {
+        if let preferredInstallManager {
             return SetupStep(
                 id: .scanner,
                 title: "Scanner",
-                detail: "Homebrew is available.",
+                detail: "\(preferredInstallManager.kind.displayName) is ready to install ClamAV.",
                 state: .actionNeeded,
                 actionTitle: "Install",
                 systemImage: "terminal"
@@ -1590,9 +2081,9 @@ final class AppModel: ObservableObject {
         return SetupStep(
             id: .scanner,
             title: "Scanner",
-            detail: "ClamAV is not installed or not on the search path.",
+            detail: "ClamAV is not installed. Install Homebrew first, then ClamAV Studio can finish setup.",
             state: .blocked,
-            actionTitle: "Copy Command",
+            actionTitle: "Get Homebrew",
             systemImage: "terminal"
         )
     }
@@ -1622,12 +2113,16 @@ final class AppModel: ObservableObject {
     private var definitionsSetupStep: SetupStep {
         if definitionReadiness.canScanWithClamAV {
             let count = definitionReadiness.signatureFiles.count
+            let ageDetail = definitionReadiness.latestUpdateAt.map {
+                " Last updated \($0.formatted(date: .abbreviated, time: .shortened))."
+            } ?? " Update date unavailable."
+            let needsRefresh = definitionFreshness == .aging || definitionFreshness == .stale
             return SetupStep(
                 id: .definitions,
                 title: "Definitions",
-                detail: count == 1 ? "1 signature database ready." : "\(count) signature databases ready.",
-                state: .complete,
-                actionTitle: nil,
+                detail: (count == 1 ? "1 signature database ready." : "\(count) signature databases ready.") + ageDetail,
+                state: needsRefresh ? .actionNeeded : .complete,
+                actionTitle: needsRefresh ? "Update" : nil,
                 systemImage: "externaldrive"
             )
         }
@@ -1696,7 +2191,7 @@ final class AppModel: ObservableObject {
             databaseOverride: url(from: databasePath)
         )
         let managers = await service.detectPackageManagers()
-        let plans = await service.engineUpdatePlans()
+        let plans = await service.engineUpdatePlans(for: detectedInstallation)
         let readiness = service.definitionReadiness(
             updater: detectedInstallation.updater,
             database: detectedInstallation.signatureDatabase
@@ -1736,9 +2231,18 @@ final class AppModel: ObservableObject {
         daemonReadiness = snapshot.daemonReadiness
         packageManagers = snapshot.packageManagers
         engineUpdatePlans = snapshot.engineUpdatePlans
-        selectedEnginePackageManager = selectedEnginePackageManager ?? snapshot.engineUpdatePlans.first?.packageManager.kind
-        selectedDaemonServicePackageManager = selectedDaemonServicePackageManager ?? daemonSetupServiceManagers.first?.kind
+        if !snapshot.engineUpdatePlans.contains(where: {
+            $0.packageManager.kind == selectedEnginePackageManager
+        }) {
+            selectedEnginePackageManager = snapshot.engineUpdatePlans.first?.packageManager.kind
+        }
+        if !daemonSetupServiceManagers.contains(where: {
+            $0.kind == selectedDaemonServicePackageManager
+        }) {
+            selectedDaemonServicePackageManager = daemonSetupServiceManagers.first?.kind
+        }
         workState = .idle
+        runAutomaticDefinitionUpdateIfNeeded()
     }
 
     private func chooseExecutable(title: String, keyPath: ReferenceWritableKeyPath<AppModel, String>) {
@@ -1754,27 +2258,6 @@ final class AppModel: ObservableObject {
         self[keyPath: keyPath] = url.path
         saveSettings()
         refreshInstallation()
-    }
-
-    private func chooseDirectory(
-        title: String,
-        keyPath: ReferenceWritableKeyPath<AppModel, String>,
-        bookmarkKey: SecurityScopedBookmarkStore.Key? = nil
-    ) {
-        let panel = NSOpenPanel()
-        panel.title = title
-        panel.prompt = "Choose"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        self[keyPath: keyPath] = url.path
-        if let bookmarkKey {
-            bookmarkStore.save(url, for: bookmarkKey)
-        }
-        saveSettings()
     }
 
     private func confirm(title: String, message: String) -> Bool {
@@ -1801,15 +2284,36 @@ final class AppModel: ObservableObject {
         alert.messageText = update.isNewerThanCurrent
             ? "ClamAV Studio \(update.latestVersion) Is Available"
             : "ClamAV Studio Is Up To Date"
+        let releaseDate = update.publishedAt.map {
+            " Published \($0.formatted(date: .abbreviated, time: .shortened))."
+        } ?? ""
+        let notes = update.releaseNotes
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(500)
         alert.informativeText = update.isNewerThanCurrent
-            ? "You are running \(update.currentVersion). Latest release: \(update.releaseName). Open the GitHub release page to download the latest DMG."
+            ? "You are running \(update.currentVersion). Latest release: \(update.releaseName).\(releaseDate)\n\n\(notes)"
             : "You are running \(update.currentVersion), which matches the latest GitHub release."
-        alert.alertStyle = update.isNewerThanCurrent ? .informational : .informational
+        alert.alertStyle = .informational
         if update.isNewerThanCurrent {
-            alert.addButton(withTitle: "Open Download Page")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.open(update.releaseURL)
+            alert.addButton(withTitle: update.diskImage == nil ? "Open Release" : "Download & Verify")
+            alert.addButton(withTitle: "Remind Me Tomorrow")
+            alert.addButton(withTitle: "Skip This Version")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                if update.diskImage == nil {
+                    NSWorkspace.shared.open(update.releaseURL)
+                } else {
+                    downloadLatestAppUpdate()
+                }
+            case .alertSecondButtonReturn:
+                let reminder = Date().addingTimeInterval(24 * 60 * 60)
+                defaults.set(reminder, forKey: DefaultsKey.appUpdateRemindAfter)
+                appUpdateStatus = "Update reminder postponed until \(reminder.formatted(date: .abbreviated, time: .shortened))."
+            case .alertThirdButtonReturn:
+                defaults.set(update.latestVersion, forKey: DefaultsKey.skippedAppUpdateVersion)
+                appUpdateStatus = "Version \(update.latestVersion) will be skipped."
+            default:
+                break
             }
         } else {
             alert.addButton(withTitle: "OK")
@@ -1845,9 +2349,74 @@ final class AppModel: ObservableObject {
     }
 
     private func insertReport(_ report: ScanReport) {
-        reports.insert(report, at: 0)
+        let compactReport = report.persisted()
+        reportStateRevision &+= 1
+        reports.removeAll { $0.id == compactReport.id }
+        reports.insert(compactReport, at: 0)
         reports = Array(reports.prefix(50))
-        saveReports()
+        do {
+            try storage.saveReport(compactReport)
+            persistenceStatus = "Scan history saved."
+        } catch {
+            persistenceStatus = "Could not save scan history: \(error.localizedDescription)"
+            addActivity(persistenceStatus, level: .failure)
+        }
+    }
+
+    func reloadReports() {
+        guard !reportReloadInProgress else { return }
+        reportReloadInProgress = true
+        let startingRevision = reportStateRevision
+        Task {
+            defer { reportReloadInProgress = false }
+            do {
+                let result = try await Task.detached {
+                    try AppStorageStore().loadReports()
+                }.value
+                guard reportStateRevision == startingRevision else { return }
+                reports = result.reports
+                reconcileScheduleRuns(with: result.reports)
+                for warning in result.warnings where surfacedReportWarnings.insert(warning).inserted {
+                    addActivity(warning, level: .warning)
+                }
+                persistenceStatus = result.warnings.last ?? "Scan history loaded."
+            } catch {
+                guard reportStateRevision == startingRevision else { return }
+                persistenceStatus = "Could not load scan history: \(error.localizedDescription)"
+                addActivity(persistenceStatus, level: .failure)
+            }
+        }
+    }
+
+    private func updateIgnoredState(for finding: ThreatFinding, ignoredAt: Date?) {
+        guard let reportIndex = reports.firstIndex(where: {
+            $0.findings.contains(where: { $0.id == finding.id })
+        }),
+        let findingIndex = reports[reportIndex].findings.firstIndex(where: { $0.id == finding.id }) else {
+            fail("This finding is no longer present in saved scan history.")
+            return
+        }
+
+        var updatedReport = reports[reportIndex]
+        updatedReport.findings[findingIndex].ignoredAt = ignoredAt
+
+        do {
+            try storage.saveReport(updatedReport)
+            reportStateRevision &+= 1
+            reports[reportIndex] = updatedReport
+            let sourceName = URL(fileURLWithPath: finding.filePath).lastPathComponent
+            if ignoredAt != nil {
+                persistenceStatus = "Detection marked as ignored."
+                addActivity("Ignored the saved detection for \(sourceName); the file was left in place.", level: .warning)
+            } else {
+                persistenceStatus = "Detection marked for review."
+                addActivity("Marked the saved detection for \(sourceName) for review again.", level: .note)
+            }
+        } catch {
+            let message = "Could not update the saved detection: \(error.localizedDescription)"
+            persistenceStatus = message
+            fail(message)
+        }
     }
 
     private func startTimers() {
@@ -1855,19 +2424,30 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.systemMetrics = SystemMetrics.current(fileManager: self.fileManager)
+                // A file change can settle while another operation is busy.
+                // Revisit the pending queue so it starts promptly once idle.
+                self.runPendingFolderWatchScan()
             }
         }
 
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.runDueSchedules()
+                guard let self else { return }
+                self.runDueSchedules()
+                self.runAutomaticDefinitionUpdateIfNeeded()
+                self.refreshLaunchAgentStatuses()
+                self.reloadReports()
             }
         }
     }
 
     private func runDueSchedules() {
         guard !workState.isBusy else { return }
-        guard let schedule = schedules.first(where: { $0.isDue(at: Date()) }) else { return }
+        guard let schedule = schedules.first(where: {
+            $0.isDue(at: Date()) && launchAgentStatuses[$0.id]?.isLoaded != true
+        }) else {
+            return
+        }
         markScheduleRun(schedule.id)
         if let readinessIssue = scanReadinessIssue(for: schedule.backend) {
             addActivity("Skipped scheduled scan for \(schedule.title): \(readinessIssue)", level: .warning)
@@ -1878,85 +2458,108 @@ final class AppModel: ObservableObject {
             source: "Scheduled",
             profile: schedule.profile,
             backendOverride: schedule.backend,
-            recursive: schedule.recursive
+            recursive: schedule.recursive,
+            scheduleID: schedule.id
         )
     }
 
     private func markScheduleRun(_ id: UUID) {
         guard let index = schedules.firstIndex(where: { $0.id == id }) else { return }
         schedules[index].lastRunAt = Date()
-        saveSchedules()
+        _ = persistSchedules()
     }
 
-    private func startRealTimeWatch() {
-        stopRealTimeWatch()
+    private func startFolderWatch() {
+        stopFolderWatch()
 
         guard let target = scanTarget else {
-            realTimeWatchEnabled = false
-            fail("Choose a scan target before enabling real-time watch.")
+            folderWatchEnabled = false
+            fail("Choose a scan target before enabling Folder Watch.")
             return
         }
         if let readinessIssue = scanReadinessIssue(for: effectiveBackend) {
-            realTimeWatchEnabled = false
-            fail("Real-time watch cannot start: \(readinessIssue)")
+            folderWatchEnabled = false
+            fail("Folder Watch cannot start: \(readinessIssue)")
             return
         }
 
-        let descriptor = open(target.path, O_EVTONLY)
-        guard descriptor >= 0 else {
-            realTimeWatchEnabled = false
-            fail("Could not watch \(target.lastPathComponent).")
-            return
+        do {
+            let watcher = try FolderWatcher(target: target) { [weak self] paths in
+                guard !paths.isEmpty else { return }
+                Task { @MainActor in
+                    self?.handleFolderChanges()
+                }
+            }
+            try watcher.start()
+            folderWatcher = watcher
+            watchedURL = target
+            folderWatchStatus = "Watching recursively while ClamAV Studio is open."
+            addActivity("Folder Watch enabled for \(target.lastPathComponent).", level: .success)
+        } catch {
+            folderWatchEnabled = false
+            folderWatchStatus = "Could not start: \(error.localizedDescription)"
+            fail("Could not watch \(target.lastPathComponent): \(error.localizedDescription)")
         }
+    }
 
-        watchedURL = target
-        watchDescriptor = descriptor
-        let queue = DispatchQueue(label: "io.github.nebyular.clamavstudio.watch")
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor,
-            eventMask: [.write, .rename, .delete, .extend, .attrib],
-            queue: queue
-        )
+    private func stopFolderWatch() {
+        folderWatchDebounceTask?.cancel()
+        folderWatchDebounceTask = nil
+        folderWatcher?.stop()
+        folderWatcher = nil
+        folderWatchHasPendingChanges = false
+        watchedURL = nil
+        folderWatchStatus = "Off"
+    }
 
-        source.setEventHandler { [weak self] in
+    private func handleFolderChanges() {
+        guard folderWatchEnabled, watchedURL != nil else { return }
+        folderWatchHasPendingChanges = true
+        folderWatchStatus = "Changes detected. Waiting for files to finish writing..."
+        folderWatchDebounceTask?.cancel()
+        folderWatchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
             Task { @MainActor in
-                self?.handleWatchEvent()
+                self?.runPendingFolderWatchScan()
             }
         }
-
-        source.setCancelHandler {
-            close(descriptor)
-        }
-
-        watchSource = source
-        source.resume()
-        addActivity("Real-time watch enabled for \(target.lastPathComponent).", level: .success)
     }
 
-    private func stopRealTimeWatch() {
-        watchSource?.cancel()
-        watchSource = nil
-        watchDescriptor = -1
-        watchedURL = nil
-    }
-
-    private func handleWatchEvent() {
-        guard realTimeWatchEnabled, let watchedURL else { return }
-
-        let now = Date()
-        if let lastWatchScanAt, now.timeIntervalSince(lastWatchScanAt) < 10 {
+    private func runPendingFolderWatchScan() {
+        guard folderWatchEnabled, folderWatchHasPendingChanges, let watchedURL else { return }
+        guard !workState.isBusy else {
+            folderWatchStatus = "Changes queued until the current operation finishes."
             return
         }
 
-        guard !workState.isBusy else { return }
-        lastWatchScanAt = now
-        startScan(target: watchedURL, source: "Real-time")
+        folderWatchHasPendingChanges = false
+        folderWatchStatus = "Scanning settled changes..."
+        startScan(target: watchedURL, source: "Folder Watch")
+    }
+
+    private func finishFolderWatchScanCycle() {
+        guard folderWatchEnabled else { return }
+        if folderWatchHasPendingChanges {
+            folderWatchStatus = "More changes are waiting. Preparing another scan..."
+            handleFolderChanges()
+        } else {
+            folderWatchStatus = "Watching recursively while ClamAV Studio is open."
+        }
     }
 
     private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
             Task { @MainActor in
-                self?.refreshNotificationSettings()
+                guard let self else { return }
+                self.refreshNotificationSettings()
+                if let error {
+                    self.notificationDeliveryStatus = "Permission failed: \(error.localizedDescription)"
+                } else {
+                    self.notificationDeliveryStatus = granted
+                        ? "Notifications enabled."
+                        : "Permission was not granted."
+                }
             }
         }
     }
@@ -1971,7 +2574,7 @@ final class AppModel: ObservableObject {
     }
 
     func sendTestNotification() {
-        prepareNotifications()
+        configureNotifications()
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
             switch settings.authorizationStatus {
             case .notDetermined:
@@ -1983,8 +2586,11 @@ final class AppModel: ObservableObject {
                             self.notificationDeliveryStatus = "Permission failed: \(error.localizedDescription)"
                         } else if granted {
                             self.notify(
+                                event: .scanCompleted,
                                 title: "ClamAV Studio Notifications",
-                                body: "Notifications are working."
+                                body: "Notifications are working.",
+                                route: .settings,
+                                force: true
                             )
                         } else {
                             self.notificationDeliveryStatus = "Permission was not granted."
@@ -1999,8 +2605,11 @@ final class AppModel: ObservableObject {
             case .authorized, .provisional:
                 Task { @MainActor in
                     self?.notify(
+                        event: .scanCompleted,
                         title: "ClamAV Studio Notifications",
-                        body: "Notifications are working."
+                        body: "Notifications are working.",
+                        route: .settings,
+                        force: true
                     )
                 }
             @unknown default:
@@ -2025,30 +2634,31 @@ final class AppModel: ObservableObject {
         addActivity("Could not open Notification settings.", level: .warning)
     }
 
-    private func runLaunchctl(arguments: [String]) throws {
-        let process = Process()
-        let errorPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        process.standardError = errorPipe
-
-        try process.run()
-        process.waitUntilExit()
-
-        guard process.terminationStatus == 0 else {
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
-            let message = String(data: errorData, encoding: .utf8) ?? "launchctl failed"
-            throw ClamAVError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines))
+    private func notify(
+        event: NotificationEvent,
+        title: String,
+        body: String,
+        route: NotificationRoute,
+        force: Bool = false
+    ) {
+        guard force || notificationIsEnabled(event) else { return }
+        guard notificationPermission == .authorized || notificationPermission == .provisional else {
+            if notificationPermission == .notDetermined {
+                notificationDeliveryStatus = "Enable notifications in Settings to receive \(title.lowercased()) alerts."
+            }
+            return
         }
-    }
 
-    private func notify(title: String, body: String) {
         refreshNotificationSettings()
 
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        content.userInfo = ["route": route.rawValue]
+        if route == .scanResults || route == .quarantine {
+            content.categoryIdentifier = "SCAN_RESULT"
+        }
 
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
@@ -2070,15 +2680,17 @@ final class AppModel: ObservableObject {
         let duration = durationText(report.endedAt.timeIntervalSince(report.startedAt))
         let files = report.summary.scannedFiles.map { "\($0) file(s)" } ?? "scan"
 
-        if report.foundThreats {
-            return "\(report.findings.count) finding(s) in \(report.target.lastPathComponent). \(files), \(duration)."
+        switch report.outcome {
+        case .threatsFound:
+            return "\(report.malwareFindings.count) malware finding(s) in \(report.target.lastPathComponent). \(files), \(duration)."
+        case .noThreatsFound:
+            return "No threats found in \(report.target.lastPathComponent). \(files), \(duration)."
+        case .incomplete:
+            let errors = report.summary.totalErrors ?? 0
+            return "No threats were reported, but the scan had \(errors) error(s) and \(report.coverageFindings.count) coverage alert(s). \(duration)."
+        case .failed:
+            return "\(report.diagnosticMessage) \(duration)."
         }
-
-        if report.completedSuccessfully {
-            return "\(report.target.lastPathComponent) is clean. \(files), \(duration)."
-        }
-
-        return "\(report.diagnosticMessage) \(duration)."
     }
 
     private func durationText(_ interval: TimeInterval) -> String {
@@ -2093,6 +2705,89 @@ final class AppModel: ObservableObject {
         let minutes = Int(interval) / 60
         let seconds = Int(interval) % 60
         return "\(minutes)m \(seconds)s"
+    }
+
+    private func runAutomaticDefinitionUpdateIfNeeded() {
+        guard automaticDefinitionUpdatesEnabled,
+              !workState.isBusy,
+              installation.updater != nil,
+              definitionReadiness.canUpdateDefinitions else {
+            return
+        }
+
+        let lastCheck = defaults.object(forKey: DefaultsKey.lastDefinitionUpdateCheckAt) as? Date
+        let checkIsDue = lastCheck.map { Date().timeIntervalSince($0) >= 24 * 60 * 60 } ?? true
+        guard checkIsDue else { return }
+        updateDefinitions(source: "Automatic")
+    }
+
+    private func engineUpdateIsAvailable(
+        in transcript: String,
+        manager: PackageManagerKind
+    ) -> Bool {
+        let normalized = transcript
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !normalized.isEmpty else { return false }
+
+        switch manager {
+        case .homebrew:
+            return normalized.contains("clamav")
+        case .macPorts:
+            return normalized.contains("clamav")
+                && !normalized.contains("no installed ports are outdated")
+        }
+    }
+
+    private func persistSchedules() -> Bool {
+        do {
+            try storage.saveSchedules(schedules)
+            persistenceStatus = "Schedules saved."
+            return true
+        } catch {
+            persistenceStatus = "Could not save schedules: \(error.localizedDescription)"
+            addActivity(persistenceStatus, level: .failure)
+            return false
+        }
+    }
+
+    private func reconcileScheduleRuns(with reports: [ScanReport]) {
+        var changed = false
+        for index in schedules.indices {
+            guard let latestRun = reports
+                .filter({ $0.scheduleID == schedules[index].id })
+                .map(\.endedAt)
+                .max() else {
+                continue
+            }
+            if schedules[index].lastRunAt == nil || schedules[index].lastRunAt! < latestRun {
+                schedules[index].lastRunAt = latestRun
+                changed = true
+            }
+        }
+        if changed {
+            _ = persistSchedules()
+        }
+    }
+
+    func checkFullDiskAccess() {
+        Task {
+            let state = await Task.detached {
+                PrivacyAccessChecker.fullDiskAccessState()
+            }.value
+            fullDiskAccessState = state
+        }
+    }
+
+    func openFullDiskAccessSettings() {
+        let urls = [
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!,
+            URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")!
+        ]
+        for url in urls where NSWorkspace.shared.open(url) {
+            return
+        }
+        addActivity("Could not open Full Disk Access settings.", level: .warning)
     }
 
     private func definitionUpdateAvailableNames(in transcript: String) -> [String] {
@@ -2155,7 +2850,15 @@ final class AppModel: ObservableObject {
             if !advancedOptionsEnabled {
                 return "YARA scanning is available from Advanced Options."
             }
-            return url(from: yaraRulesPath) == nil ? "Choose a YARA rules folder before running a YARA scan." : nil
+            guard let source = url(from: yaraRulesPath) else {
+                return "Choose a YARA rule file or folder before running a YARA scan."
+            }
+            do {
+                let files = try service.resolveYaraRuleFiles(source: source)
+                return files.isEmpty ? "The selected YARA source contains no rule files." : nil
+            } catch {
+                return error.localizedDescription
+            }
         }
     }
 
@@ -2170,31 +2873,27 @@ final class AppModel: ObservableObject {
             return 1
         }
 
-        guard recursive else {
-            guard let contents = try? fileManager.contentsOfDirectory(
-                at: target,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            ) else {
-                return nil
-            }
-
-            return contents.reduce(0) { count, url in
-                let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
-                return values?.isRegularFile == true ? count + 1 : count
-            }
-        }
-
+        // Counting is only a progress hint. Bound the preflight walk so a very
+        // large tree starts scanning instead of spending minutes on an exact count.
+        let inspectionLimit = 50_000
+        let options: FileManager.DirectoryEnumerationOptions = recursive
+            ? [.skipsHiddenFiles]
+            : [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         guard let enumerator = fileManager.enumerator(
             at: target,
             includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
+            options: options
         ) else {
             return nil
         }
 
         var count = 0
+        var inspectedItemCount = 0
         for case let url as URL in enumerator {
+            inspectedItemCount += 1
+            if Task.isCancelled || inspectedItemCount > inspectionLimit {
+                return nil
+            }
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
             if values?.isRegularFile == true {
                 count += 1
@@ -2202,28 +2901,6 @@ final class AppModel: ObservableObject {
         }
 
         return count
-    }
-
-    private func quarantineDirectory() throws -> URL {
-        let directory = try supportDirectory().appendingPathComponent("Quarantine", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    private func supportDirectory() throws -> URL {
-        guard let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-
-        let directory = base.appendingPathComponent("ClamAV Studio", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    private func freshclamSupportDirectory() throws -> URL {
-        let directory = try supportDirectory().appendingPathComponent("Freshclam", isDirectory: true)
-        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
     }
 
     private func cliExecutableURL() -> URL? {
@@ -2246,261 +2923,21 @@ final class AppModel: ObservableObject {
         return localCandidates.first { fileManager.isExecutableFile(atPath: $0.path) }
     }
 
-    private func manifestURL() throws -> URL {
-        try supportDirectory().appendingPathComponent("quarantine.json")
-    }
-
-    private func reportsURL() throws -> URL {
-        try supportDirectory().appendingPathComponent("scan-history.json")
-    }
-
-    private func schedulesURL() throws -> URL {
-        try supportDirectory().appendingPathComponent("schedules.json")
-    }
-
-    private func saveQuarantineItems() throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(quarantineItems).write(to: try manifestURL(), options: .atomic)
-    }
-
-    private func removeQuarantineRecord(_ item: QuarantineItem) {
+    @discardableResult
+    private func removeQuarantineRecord(_ item: QuarantineItem) -> Bool {
+        let previousItems = quarantineItems
         quarantineItems.removeAll { $0.id == item.id }
-        try? saveQuarantineItems()
+        do {
+            try storage.saveQuarantineItems(quarantineItems)
+            return true
+        } catch {
+            quarantineItems = previousItems
+            persistenceStatus = "Could not update quarantine records: \(error.localizedDescription)"
+            addActivity(persistenceStatus, level: .failure)
+            return false
+        }
     }
 
-    private func saveReports() {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try? encoder.encode(reports).write(to: try reportsURL(), options: .atomic)
-    }
-
-    private func saveSchedules() {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try? encoder.encode(schedules).write(to: try schedulesURL(), options: .atomic)
-    }
-
-    private func formattedReport(_ report: ScanReport) -> String {
-        """
-        ClamAV Studio Scan Report
-        Target: \(report.target.path)
-        Backend: \(report.backend.displayName)
-        Profile: \(report.profile.displayName)
-        Started: \(report.startedAt.formatted(date: .abbreviated, time: .standard))
-        Finished: \(report.endedAt.formatted(date: .abbreviated, time: .standard))
-        Exit Code: \(report.terminationStatus)
-        Findings: \(report.findings.count)
-
-        Findings
-        \(report.findings.map { "- \($0.signature): \($0.filePath)" }.joined(separator: "\n"))
-
-        Transcript
-        \(report.transcript)
-        """
-    }
-
-    private func diagnosticsReport() -> String {
-        var lines: [String] = []
-
-        func section(_ title: String) {
-            lines.append("")
-            lines.append(title)
-            lines.append(String(repeating: "=", count: title.count))
-        }
-
-        func row(_ title: String, _ value: String?) {
-            let cleaned = value?.trimmingCharacters(in: .whitespacesAndNewlines)
-            lines.append("\(title): \(cleaned?.isEmpty == false ? cleaned! : "None")")
-        }
-
-        func path(_ url: URL?) -> String? {
-            url?.path
-        }
-
-        func tail(_ text: String, maxLines: Int = 40) -> String {
-            let output = text
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .suffix(maxLines)
-                .joined(separator: "\n")
-            return output.isEmpty ? "None" : output
-        }
-
-        let bundle = Bundle.main
-        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        let identifier = bundle.bundleIdentifier
-
-        lines.append("ClamAV Studio Diagnostics")
-        lines.append("Generated: \(Date().formatted(date: .abbreviated, time: .standard))")
-
-        section("App")
-        row("Bundle identifier", identifier)
-        if let version {
-            row("Version", build.map { "\(version) (\($0))" } ?? version)
-        } else {
-            row("Version", nil)
-        }
-        row("Work state", workState.statusText)
-        row("Selected screen", selection?.title)
-
-        section("Setup")
-        row("Progress", setupProgress.label)
-        for step in setupSteps {
-            row(step.title, "\(step.state) - \(step.detail)")
-        }
-
-        section("Backends")
-        row("Selected backend", selectedBackend.displayName)
-        row("Selected profile", selectedProfile.displayName)
-        row("Recursive folder scans", recursiveScan ? "On" : "Off")
-        row("Advanced options", advancedOptionsEnabled ? "On" : "Off")
-        row("clamscan", path(installation.scanner))
-        row("clamdscan", path(installation.daemonScanner))
-        row("clamd", path(installation.daemon))
-        row("freshclam", path(installation.updater))
-        row("YARA", path(installation.yara))
-        row("ClamAV version", installation.versionDescription)
-        row("Daemon version", installation.daemonVersionDescription)
-        row("YARA version", installation.yaraVersionDescription)
-
-        section("Definitions")
-        row("freshclam.conf", definitionReadiness.configurationState.displayName)
-        row("freshclam.conf path", path(definitionReadiness.configurationPath))
-        row("Database", definitionReadiness.databaseState.displayName)
-        row("Database path", path(definitionReadiness.databaseDirectory))
-        row("Signature files", definitionReadiness.signatureFiles.isEmpty ? nil : definitionReadiness.signatureFiles.joined(separator: ", "))
-        row("Issues", definitionReadiness.issues.isEmpty ? nil : definitionReadiness.issues.joined(separator: "; "))
-
-        section("Daemon")
-        row("Readiness", daemonReadiness.canScan ? "Ready" : "Needs setup")
-        row("Status", daemonReadiness.statusMessage)
-        row("Configuration", daemonReadiness.configurationState.displayName)
-        row("Configuration path", path(daemonReadiness.configurationPath))
-        row("Sample configuration", path(daemonReadiness.sampleConfigurationPath))
-        row("Diagnostic output", daemonReadiness.diagnosticOutput.trimmingCharacters(in: .whitespacesAndNewlines))
-
-        section("Package Managers")
-        if packageManagers.isEmpty {
-            row("Detected", "None")
-        } else {
-            for manager in packageManagers {
-                row(manager.kind.displayName, manager.versionDescription ?? manager.executable.path)
-            }
-        }
-
-        section("Saved Overrides")
-        row("Scanner override", scannerPath)
-        row("Daemon scan override", daemonScannerPath)
-        row("Daemon override", daemonPath)
-        row("Updater override", updaterPath)
-        row("Definitions override", databasePath)
-        row("Daemon config override", clamdConfigPath)
-        row("YARA app override", yaraExecutablePath)
-        row("YARA rules", yaraRulesPath)
-
-        section("Notifications")
-        row("Permission", notificationPermission.displayName)
-        row("Last delivery", notificationDeliveryStatus)
-
-        section("Storage")
-        row("Scan target", scanTarget?.path)
-        row("Watched target", watchedURL?.path)
-        row("History reports", "\(reports.count)")
-        row("Quarantine items", "\(quarantineItems.count)")
-        row("Schedules", "\(schedules.count)")
-
-        if let latestReport {
-            section("Latest Scan")
-            row("Target", latestReport.target.path)
-            row("Backend", latestReport.backend.displayName)
-            row("Profile", latestReport.profile.displayName)
-            row("Started", latestReport.startedAt.formatted(date: .abbreviated, time: .standard))
-            row("Finished", latestReport.endedAt.formatted(date: .abbreviated, time: .standard))
-            row("Exit code", "\(latestReport.terminationStatus)")
-            row("Findings", "\(latestReport.findings.count)")
-            row("Scanned files", latestReport.summary.scannedFiles.map(String.init))
-            row("Data scanned", latestReport.summary.dataScanned)
-            row("Elapsed", latestReport.summary.elapsedSeconds.map { durationText($0) })
-            row("Diagnostic", latestReport.diagnosticMessage)
-        }
-
-        section("Recent Activity")
-        if activity.isEmpty {
-            row("Activity", "None")
-        } else {
-            for entry in activity.prefix(25) {
-                lines.append("\(entry.date.formatted(date: .abbreviated, time: .standard)) [\(entry.level.rawValue)] \(entry.message)")
-            }
-        }
-
-        section("Recent Transcripts")
-        row("Setup", tail(setupTranscript))
-        row("Daemon setup", tail(daemonSetupTranscript))
-        row("Engine preview", tail(enginePreviewTranscript))
-        row("Engine update", tail(engineUpdateTranscript))
-
-        return lines.joined(separator: "\n") + "\n"
-    }
-
-    private static func loadQuarantineItems(fileManager: FileManager) -> [QuarantineItem] {
-        guard let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return []
-        }
-
-        let manifest = base
-            .appendingPathComponent("ClamAV Studio", isDirectory: true)
-            .appendingPathComponent("quarantine.json")
-
-        guard let data = try? Data(contentsOf: manifest) else {
-            return []
-        }
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([QuarantineItem].self, from: data)) ?? []
-    }
-
-    private static func loadReports(fileManager: FileManager) -> [ScanReport] {
-        guard let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return []
-        }
-
-        let manifest = base
-            .appendingPathComponent("ClamAV Studio", isDirectory: true)
-            .appendingPathComponent("scan-history.json")
-
-        guard let data = try? Data(contentsOf: manifest) else {
-            return []
-        }
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([ScanReport].self, from: data)) ?? []
-    }
-
-    private static func loadSchedules(fileManager: FileManager) -> [ScanSchedule] {
-        guard let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return []
-        }
-
-        let manifest = base
-            .appendingPathComponent("ClamAV Studio", isDirectory: true)
-            .appendingPathComponent("schedules.json")
-
-        guard let data = try? Data(contentsOf: manifest) else {
-            return []
-        }
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([ScanSchedule].self, from: data)) ?? []
-    }
 }
 
 private enum DefaultsKey {
@@ -2516,4 +2953,10 @@ private enum DefaultsKey {
     static let selectedProfile = "selectedProfile"
     static let recursiveScan = "recursiveScan"
     static let advancedOptionsEnabled = "advancedOptionsEnabled"
+    static let automaticDefinitionUpdatesEnabled = "automaticDefinitionUpdatesEnabled"
+    static let lastDefinitionUpdateCheckAt = "lastDefinitionUpdateCheckAt"
+    static let lastAppUpdateCheckAt = "lastAppUpdateCheckAt"
+    static let appUpdateRemindAfter = "appUpdateRemindAfter"
+    static let skippedAppUpdateVersion = "skippedAppUpdateVersion"
+    static let completedOnboarding = "completedOnboarding"
 }

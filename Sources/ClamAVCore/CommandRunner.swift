@@ -4,22 +4,35 @@ public struct CommandResult: Equatable, Sendable {
     public var terminationStatus: Int32
     public var standardOutput: String
     public var standardError: String
+    public var standardOutputWasTruncated: Bool
+    public var standardErrorWasTruncated: Bool
 
     public init(
         terminationStatus: Int32,
         standardOutput: String,
-        standardError: String
+        standardError: String,
+        standardOutputWasTruncated: Bool = false,
+        standardErrorWasTruncated: Bool = false
     ) {
         self.terminationStatus = terminationStatus
         self.standardOutput = standardOutput
         self.standardError = standardError
+        self.standardOutputWasTruncated = standardOutputWasTruncated
+        self.standardErrorWasTruncated = standardErrorWasTruncated
     }
 
     public var transcript: String {
-        [standardOutput, standardError]
+        var sections = [standardOutput, standardError]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .joined(separator: "\n")
+        if standardOutputWasTruncated || standardErrorWasTruncated {
+            sections.insert("[Earlier command output was omitted to keep this report responsive.]", at: 0)
+        }
+        return sections.joined(separator: "\n")
+    }
+
+    public var transcriptWasTruncated: Bool {
+        standardOutputWasTruncated || standardErrorWasTruncated
     }
 }
 
@@ -86,8 +99,8 @@ public struct ProcessCommandRunner: CommandRunning {
         let process = Process()
         let standardOutput = Pipe()
         let standardError = Pipe()
-        let outputBuffer = LockedDataBuffer()
-        let errorBuffer = LockedDataBuffer()
+        let outputBuffer = LockedDataBuffer(limit: 1_048_576)
+        let errorBuffer = LockedDataBuffer(limit: 1_048_576)
         let outputLines = LockedLineBuffer(channel: .standardOutput, outputHandler: outputHandler)
         let errorLines = LockedLineBuffer(channel: .standardError, outputHandler: outputHandler)
 
@@ -112,14 +125,23 @@ public struct ProcessCommandRunner: CommandRunning {
         process.terminationHandler = { terminatedProcess in
             standardOutput.fileHandleForReading.readabilityHandler = nil
             standardError.fileHandleForReading.readabilityHandler = nil
+
+            let remainingOutput = standardOutput.fileHandleForReading.readDataToEndOfFile()
+            let remainingError = standardError.fileHandleForReading.readDataToEndOfFile()
+            outputBuffer.append(remainingOutput)
+            errorBuffer.append(remainingError)
+            outputLines.append(remainingOutput)
+            errorLines.append(remainingError)
             outputLines.flush()
             errorLines.flush()
             processBox.clear()
 
             let result = CommandResult(
                 terminationStatus: terminatedProcess.terminationStatus,
-                standardOutput: String(data: outputBuffer.data, encoding: .utf8) ?? "",
-                standardError: String(data: errorBuffer.data, encoding: .utf8) ?? ""
+                standardOutput: String(decoding: outputBuffer.data, as: UTF8.self),
+                standardError: String(decoding: errorBuffer.data, as: UTF8.self),
+                standardOutputWasTruncated: outputBuffer.wasTruncated,
+                standardErrorWasTruncated: errorBuffer.wasTruncated
             )
 
             continuation.resume(returning: result)
@@ -127,6 +149,9 @@ public struct ProcessCommandRunner: CommandRunning {
 
         do {
             try process.run()
+            if processBox.shouldCancel {
+                process.terminate()
+            }
         } catch {
             standardOutput.fileHandleForReading.readabilityHandler = nil
             standardError.fileHandleForReading.readabilityHandler = nil
@@ -138,7 +163,13 @@ public struct ProcessCommandRunner: CommandRunning {
 
 private final class LockedDataBuffer: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
     private var storage = Data()
+    private var truncated = false
+
+    init(limit: Int) {
+        self.limit = max(limit, 1)
+    }
 
     var data: Data {
         lock.lock()
@@ -146,10 +177,26 @@ private final class LockedDataBuffer: @unchecked Sendable {
         return storage
     }
 
+    var wasTruncated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return truncated
+    }
+
     func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         lock.lock()
-        storage.append(chunk)
+        if chunk.count >= limit {
+            storage = Data(chunk.suffix(limit))
+            truncated = true
+        } else {
+            let overflow = storage.count + chunk.count - limit
+            if overflow > 0 {
+                storage.removeFirst(overflow)
+                truncated = true
+            }
+            storage.append(chunk)
+        }
         lock.unlock()
     }
 }
@@ -157,6 +204,7 @@ private final class LockedDataBuffer: @unchecked Sendable {
 private final class LockedProcessBox: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
+    private var cancellationRequested = false
 
     func set(_ process: Process) {
         lock.lock()
@@ -170,8 +218,15 @@ private final class LockedProcessBox: @unchecked Sendable {
         lock.unlock()
     }
 
+    var shouldCancel: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancellationRequested
+    }
+
     func cancel() {
         lock.lock()
+        cancellationRequested = true
         let process = process
         lock.unlock()
 
@@ -184,7 +239,7 @@ private final class LockedLineBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private let channel: CommandOutputChannel
     private let outputHandler: @Sendable (CommandOutputLine) -> Void
-    private var pending = ""
+    private var pending = Data()
 
     init(channel: CommandOutputChannel, outputHandler: @escaping @Sendable (CommandOutputLine) -> Void) {
         self.channel = channel
@@ -192,14 +247,22 @@ private final class LockedLineBuffer: @unchecked Sendable {
     }
 
     func append(_ data: Data) {
-        guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+        guard !data.isEmpty else { return }
 
         let linesToEmit: [String]
         lock.lock()
-        pending += chunk
-        var parts = pending.components(separatedBy: .newlines)
-        pending = parts.popLast() ?? ""
-        linesToEmit = parts
+        pending.append(data)
+        var lines: [String] = []
+        while let newline = pending.firstIndex(of: 0x0A) {
+            let lineData = pending[..<newline]
+            lines.append(String(decoding: lineData, as: UTF8.self))
+            pending.removeSubrange(...newline)
+        }
+        if pending.count > 65_536 {
+            lines.append(String(decoding: pending.prefix(65_536), as: UTF8.self))
+            pending.removeFirst(65_536)
+        }
+        linesToEmit = lines
         lock.unlock()
 
         for line in linesToEmit {
@@ -211,8 +274,9 @@ private final class LockedLineBuffer: @unchecked Sendable {
 
     func flush() {
         lock.lock()
-        let line = pending.trimmingCharacters(in: .whitespacesAndNewlines)
-        pending = ""
+        let line = String(decoding: pending, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        pending.removeAll(keepingCapacity: false)
         lock.unlock()
 
         guard !line.isEmpty else { return }

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build all Swift targets
+        run: swift build
+
+      - name: Run core behavior checks
+        run: swift run ClamAVCoreChecks
+
+      - name: Build app bundle
+        env:
+          GITHUB_REPOSITORY: nebyular/ClamAV-Studio
+          MARKETING_VERSION: 0.2.0
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: bash Scripts/build-app.sh
+
+      - name: Verify bundle metadata
+        run: |
+          test -x ".build/app/ClamAV Studio.app/Contents/MacOS/ClamAVStudio"
+          test -x ".build/app/ClamAV Studio.app/Contents/MacOS/ClamAVStudioCLI"
+          test "$(defaults read "$PWD/.build/app/ClamAV Studio.app/Contents/Info" CFBundleIdentifier)" = "io.github.nebyular.clamavstudio"
+          test "$(defaults read "$PWD/.build/app/ClamAV Studio.app/Contents/Info" CSLatestReleaseAPIURL)" = "https://api.github.com/repos/nebyular/ClamAV-Studio/releases/latest"

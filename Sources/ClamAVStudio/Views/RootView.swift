@@ -6,23 +6,25 @@ struct RootView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $model.selection) {
-                Section("ClamAV") {
-                    ForEach([SidebarItem.setup, .overview, .scan, .engine, .history, .quarantine, .automation, .diagnostics, .activity]) { item in
+                Section("ClamAV Studio") {
+                    ForEach(SidebarItem.allCases) { item in
                         NavigationLink(value: item) {
                             Label(item.title, systemImage: item.systemImage)
                         }
-                    }
-                }
-
-                Section("App") {
-                    NavigationLink(value: SidebarItem.settings) {
-                        Label(SidebarItem.settings.title, systemImage: SidebarItem.settings.systemImage)
                     }
                 }
             }
             .navigationTitle("ClamAV Studio")
         } detail: {
             detailView
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if case .failed(let message) = model.workState {
+                        OperationFailureBanner(
+                            message: message,
+                            dismissAction: model.dismissFailure
+                        )
+                    }
+                }
                 .toolbar {
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button {
@@ -52,35 +54,30 @@ struct RootView: View {
                 }
         }
         .onAppear {
-            model.prepareNotifications()
+            model.configureNotifications()
             model.refreshInstallation()
+            model.reloadReports()
             model.checkForAppUpdatesOnLaunch()
+        }
+        .sheet(isPresented: $model.showsFirstRunAssistant) {
+            FirstRunAssistantView()
+                .environmentObject(model)
         }
     }
 
     @ViewBuilder
     private var detailView: some View {
         switch model.selection ?? .overview {
-        case .setup:
-            SetupAssistantView()
         case .overview:
             OverviewView()
         case .scan:
             ScanView()
-        case .engine:
-            EngineUpdateView()
         case .history:
             HistoryView()
         case .quarantine:
             QuarantineView()
         case .automation:
             AutomationView()
-        case .diagnostics:
-            DiagnosticsView()
-        case .activity:
-            ActivityView()
-        case .settings:
-            SettingsView()
         }
     }
 }

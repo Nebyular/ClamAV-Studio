@@ -19,7 +19,7 @@ struct QuarantineView: View {
                             ForEach(model.quarantineItems) { item in
                                 QuarantineRow(
                                     item: item,
-                                    revealAction: { model.reveal(item) },
+                                    integrity: model.quarantineIntegrity(of: item),
                                     restoreAction: { model.restore(item) },
                                     deleteAction: { model.deletePermanently(item) }
                                 )
@@ -46,7 +46,7 @@ struct QuarantineView: View {
 
 private struct QuarantineRow: View {
     var item: QuarantineItem
-    var revealAction: () -> Void
+    var integrity: QuarantineIntegrity
     var restoreAction: () -> Void
     var deleteAction: () -> Void
 
@@ -69,24 +69,30 @@ private struct QuarantineRow: View {
                 Text(item.quarantinedAt.formatted(date: .abbreviated, time: .shortened))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Label(integrityLabel, systemImage: integrityIcon)
+                    if let fileSize = item.fileSize {
+                        Text(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
+                    }
+                    if let sha256 = item.sha256 {
+                        Text("SHA-256 \(sha256.prefix(12))...")
+                            .textSelection(.enabled)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(integrity == .changed || integrity == .missing ? .red : .secondary)
             }
 
             Spacer(minLength: 12)
 
             Button {
-                revealAction()
-            } label: {
-                Label("Reveal", systemImage: "finder")
-            }
-            .controlSize(.small)
-
-            Button {
                 restoreAction()
             } label: {
-                Label("Restore", systemImage: "arrow.uturn.backward")
+                Label("Restore As...", systemImage: "arrow.uturn.backward")
             }
             .controlSize(.small)
-            .help("Move the item back to its original location.")
+            .disabled(integrity == .changed || integrity == .missing)
+            .help("Verify the item, then choose where to restore it.")
 
             Button(role: .destructive) {
                 deleteAction()
@@ -97,5 +103,29 @@ private struct QuarantineRow: View {
             .help("Permanently remove the quarantined copy.")
         }
         .padding(.vertical, 10)
+    }
+
+    private var integrityLabel: String {
+        switch integrity {
+        case .verified:
+            return "Verified"
+        case .legacyUnverified:
+            return "Legacy record"
+        case .changed:
+            return "Checksum mismatch"
+        case .missing:
+            return "File missing"
+        }
+    }
+
+    private var integrityIcon: String {
+        switch integrity {
+        case .verified:
+            return "checkmark.seal"
+        case .legacyUnverified:
+            return "questionmark.diamond"
+        case .changed, .missing:
+            return "exclamationmark.triangle"
+        }
     }
 }

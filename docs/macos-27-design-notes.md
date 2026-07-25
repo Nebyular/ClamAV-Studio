@@ -13,27 +13,31 @@ This project treats macOS 27 compliance as a platform-behavior goal, not a skin.
 
 ## App Structure
 
-- Sidebar: high-level destinations only.
+- Sidebar: Home, Scan, History, Quarantine, and Automation only.
 - Toolbar: refresh, choose target, scan.
-- Settings: app configuration, not operational scan results.
-- Activity: immutable operational log entries.
-- Quarantine: explicit user-reviewed moves into app-controlled storage, with reveal and restore actions.
-- History: persisted reports with export, findings, and quarantine handoff.
-- Automation: user-visible watch mode and in-app schedules; no hidden launch agent.
-- Diagnostics: scanner, daemon, YARA, storage, and state checks.
-- Engine: package-manager detection, command preview, and explicit update execution.
+- Settings: General, Engine, Diagnostics, and Activity tabs.
+- Activity: immutable operational log entries in Settings.
+- Quarantine: explicit user-reviewed moves into private app-controlled storage, with checksum verification and Restore As.
+- History: persisted reports with export, finding review state, quarantine handoff, and confirmed clearing.
+- Automation: honest Folder Watch and explicit in-app/background schedules.
+- Diagnostics: scanner, daemon, YARA, storage, permissions, notifications, and system state.
+- Engine: package-manager detection, command preview, and explicit update execution in Settings.
 
 ## Security UX Rules
 
 - A scan never deletes or moves files.
 - A detected threat is presented with its signature and path before any quarantine action is available.
+- Ignoring a finding marks only that saved result; the file stays in place and later scans can detect it again.
 - ClamAV absence is a first-class app state, not an error dialog loop.
 - Custom executable paths are allowed because Homebrew and source installs differ on macOS.
 - Logs are local and selectable; the app does not transmit scan output.
-- Real-time watch mode uses user-selected targets and app-local events rather than kernel extensions.
+- Folder Watch uses user-selected targets and app-local events while the app is open; it is not described as real-time protection.
 - Background schedules use explicit per-schedule LaunchAgents and a bundled CLI helper.
 - Engine updates show the exact package-manager command before execution.
 - Security-scoped bookmarks preserve user-selected scan/rules/database access across launches.
+- A successful command with coverage alerts is shown as Incomplete, not clean.
+- YARA rules are validated before scanning and YARA errors are never detections.
+- Quarantine storage is private, non-executable, and checksum-verified before restore.
 
 ## Implementation Notes
 

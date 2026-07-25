@@ -114,6 +114,29 @@ public enum SignatureDatabaseState: String, Codable, Equatable, Sendable {
     }
 }
 
+public enum DefinitionFreshness: String, Equatable, Sendable {
+    case unavailable
+    case unknown
+    case current
+    case aging
+    case stale
+
+    public var displayName: String {
+        switch self {
+        case .unavailable:
+            return "Unavailable"
+        case .unknown:
+            return "Update date unknown"
+        case .current:
+            return "Current"
+        case .aging:
+            return "Getting old"
+        case .stale:
+            return "Out of date"
+        }
+    }
+}
+
 public struct DefinitionReadiness: Equatable, Sendable {
     public var configurationState: FreshclamConfigurationState
     public var configurationPath: URL?
@@ -122,6 +145,7 @@ public struct DefinitionReadiness: Equatable, Sendable {
     public var databaseState: SignatureDatabaseState
     public var databaseDirectory: URL?
     public var signatureFiles: [String]
+    public var latestUpdateAt: Date?
     public var issues: [String]
 
     public init(
@@ -132,6 +156,7 @@ public struct DefinitionReadiness: Equatable, Sendable {
         databaseState: SignatureDatabaseState,
         databaseDirectory: URL? = nil,
         signatureFiles: [String] = [],
+        latestUpdateAt: Date? = nil,
         issues: [String] = []
     ) {
         self.configurationState = configurationState
@@ -141,6 +166,7 @@ public struct DefinitionReadiness: Equatable, Sendable {
         self.databaseState = databaseState
         self.databaseDirectory = databaseDirectory
         self.signatureFiles = signatureFiles
+        self.latestUpdateAt = latestUpdateAt
         self.issues = issues
     }
 
@@ -157,12 +183,35 @@ public struct DefinitionReadiness: Equatable, Sendable {
         configurationState != .unavailable && databaseDirectory != nil
     }
 
+    public func freshness(at date: Date = Date()) -> DefinitionFreshness {
+        guard databaseState == .ready else { return .unavailable }
+        guard let latestUpdateAt else { return .unknown }
+
+        let age = max(date.timeIntervalSince(latestUpdateAt), 0)
+        if age < 3 * 24 * 60 * 60 {
+            return .current
+        }
+        if age < 7 * 24 * 60 * 60 {
+            return .aging
+        }
+        return .stale
+    }
+
     public var statusMessage: String {
-        if canScanWithClamAV {
-            return "Definitions ready"
+        guard canScanWithClamAV else {
+            return issues.first ?? "Definitions need attention"
         }
 
-        return issues.first ?? "Definitions need attention"
+        switch freshness() {
+        case .stale:
+            return "Definitions are out of date"
+        case .aging:
+            return "Definitions should be updated soon"
+        case .current, .unknown:
+            return "Definitions ready"
+        case .unavailable:
+            return issues.first ?? "Definitions need attention"
+        }
     }
 }
 
@@ -196,6 +245,7 @@ public struct DaemonReadiness: Equatable, Sendable {
     public var canScan: Bool
     public var statusMessage: String
     public var diagnosticOutput: String
+    public var scanLimits: DaemonScanLimits?
 
     public init(
         configurationState: DaemonConfigurationState,
@@ -203,7 +253,8 @@ public struct DaemonReadiness: Equatable, Sendable {
         sampleConfigurationPath: URL? = nil,
         canScan: Bool = false,
         statusMessage: String,
-        diagnosticOutput: String = ""
+        diagnosticOutput: String = "",
+        scanLimits: DaemonScanLimits? = nil
     ) {
         self.configurationState = configurationState
         self.configurationPath = configurationPath
@@ -211,12 +262,49 @@ public struct DaemonReadiness: Equatable, Sendable {
         self.canScan = canScan
         self.statusMessage = statusMessage
         self.diagnosticOutput = diagnosticOutput
+        self.scanLimits = scanLimits
     }
 
     public static let unknown = DaemonReadiness(
         configurationState: .unavailable,
         statusMessage: "ClamAV daemon has not been checked."
     )
+}
+
+public struct DaemonScanLimits: Equatable, Sendable {
+    public var maxFileSize: String?
+    public var maxScanSize: String?
+    public var maxRecursion: String?
+    public var alertsWhenLimitsAreExceeded: Bool?
+
+    public init(
+        maxFileSize: String? = nil,
+        maxScanSize: String? = nil,
+        maxRecursion: String? = nil,
+        alertsWhenLimitsAreExceeded: Bool? = nil
+    ) {
+        self.maxFileSize = maxFileSize
+        self.maxScanSize = maxScanSize
+        self.maxRecursion = maxRecursion
+        self.alertsWhenLimitsAreExceeded = alertsWhenLimitsAreExceeded
+    }
+
+    public var summary: String {
+        var parts: [String] = []
+        if let maxFileSize {
+            parts.append("file \(maxFileSize)")
+        }
+        if let maxScanSize {
+            parts.append("scan \(maxScanSize)")
+        }
+        if let maxRecursion {
+            parts.append("depth \(maxRecursion)")
+        }
+        if let alertsWhenLimitsAreExceeded {
+            parts.append(alertsWhenLimitsAreExceeded ? "limit alerts on" : "limit alerts off")
+        }
+        return parts.isEmpty ? "Uses clamd defaults" : parts.joined(separator: ", ")
+    }
 }
 
 public struct DaemonConfigurationReport: Equatable, Sendable {
@@ -370,23 +458,29 @@ public struct EngineUpdateReport: Codable, Equatable, Sendable {
     public var plan: EngineUpdatePlan
     public var terminationStatus: Int32
     public var transcript: String
+    public var serviceTerminationStatus: Int32?
+    public var serviceTranscript: String?
 
     public init(
         startedAt: Date,
         endedAt: Date,
         plan: EngineUpdatePlan,
         terminationStatus: Int32,
-        transcript: String
+        transcript: String,
+        serviceTerminationStatus: Int32? = nil,
+        serviceTranscript: String? = nil
     ) {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.plan = plan
         self.terminationStatus = terminationStatus
         self.transcript = transcript
+        self.serviceTerminationStatus = serviceTerminationStatus
+        self.serviceTranscript = serviceTranscript
     }
 
     public var completedSuccessfully: Bool {
-        terminationStatus == 0
+        terminationStatus == 0 && (serviceTerminationStatus == nil || serviceTerminationStatus == 0)
     }
 }
 
@@ -408,6 +502,24 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
             return "Archives"
         case .multiscan:
             return "Multiscan"
+        }
+    }
+
+    public func displayName(for backend: ScanBackend) -> String {
+        if backend == .clamdscan, self == .balanced {
+            return "Standard"
+        }
+        return displayName
+    }
+
+    public static func available(for backend: ScanBackend) -> [ScanProfile] {
+        switch backend {
+        case .clamscan:
+            return [.balanced, .deep, .archives]
+        case .clamdscan:
+            return [.balanced, .multiscan]
+        case .yara:
+            return []
         }
     }
 
@@ -435,6 +547,34 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
         case .multiscan:
             return "Only changes behavior in ClamAV Daemon mode."
         }
+    }
+
+    public func plainLanguageSummary(for backend: ScanBackend) -> String {
+        if backend == .clamdscan {
+            switch self {
+            case .balanced:
+                return "Uses the daemon's configured limits and scans the selected target normally."
+            case .multiscan:
+                return "Lets clamd divide a folder across workers for faster repeated scans."
+            case .deep, .archives:
+                return "This profile is controlled by clamd.conf and cannot be changed for one daemon scan."
+            }
+        }
+        return plainLanguageSummary
+    }
+
+    public func userCaution(for backend: ScanBackend) -> String {
+        if backend == .clamdscan {
+            switch self {
+            case .balanced:
+                return "Archive size and depth limits come from the daemon configuration."
+            case .multiscan:
+                return "Best for folders. It does not make the daemon inspect files more deeply."
+            case .deep, .archives:
+                return "Choose Standard or Multiscan for daemon mode."
+            }
+        }
+        return userCaution
     }
 
     var additionalArguments: [String] {
@@ -506,6 +646,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         var arguments = [
             "--stdout",
             "--bell=no",
+            "--alert-exceeds-max=yes",
             recursive ? "--recursive=yes" : "--recursive=no"
         ]
 
@@ -550,29 +691,66 @@ public struct ThreatFinding: Codable, Identifiable, Equatable, Sendable {
     public var filePath: String
     public var signature: String
     public var rawLine: String
+    public var kind: FindingKind?
+    public var ignoredAt: Date?
 
     public init(
         id: UUID = UUID(),
         filePath: String,
         signature: String,
-        rawLine: String
+        rawLine: String,
+        kind: FindingKind? = nil,
+        ignoredAt: Date? = nil
     ) {
         self.id = id
         self.filePath = filePath
         self.signature = signature
         self.rawLine = rawLine
+        self.kind = kind
+        self.ignoredAt = ignoredAt
+    }
+
+    public var effectiveKind: FindingKind {
+        kind ?? FindingKind.classify(signature: signature)
+    }
+
+    // Ignoring acknowledges one saved result. It is intentionally not a
+    // scanner exclusion, so a later scan creates a fresh, unreviewed finding.
+    public var isIgnored: Bool {
+        ignoredAt != nil
+    }
+}
+
+public enum FindingKind: String, Codable, Equatable, Sendable {
+    case malware
+    case scanLimit
+    case encrypted
+
+    public static func classify(signature: String) -> FindingKind {
+        let normalized = signature.lowercased()
+        if normalized.contains("heuristics.limits.exceeded") {
+            return .scanLimit
+        }
+        if normalized.contains("heuristics.encrypted") {
+            return .encrypted
+        }
+        return .malware
     }
 }
 
 public struct YaraScanOptions: Codable, Equatable, Sendable {
-    public var rulesPath: URL
+    public var ruleFiles: [URL]
     public var recursive: Bool
     public var includeMetadata: Bool
 
-    public init(rulesPath: URL, recursive: Bool = true, includeMetadata: Bool = true) {
-        self.rulesPath = rulesPath
+    public init(ruleFiles: [URL], recursive: Bool = true, includeMetadata: Bool = true) {
+        self.ruleFiles = ruleFiles
         self.recursive = recursive
         self.includeMetadata = includeMetadata
+    }
+
+    public init(rulesPath: URL, recursive: Bool = true, includeMetadata: Bool = true) {
+        self.init(ruleFiles: [rulesPath], recursive: recursive, includeMetadata: includeMetadata)
     }
 
     public func arguments(target: URL) -> [String] {
@@ -586,7 +764,7 @@ public struct YaraScanOptions: Codable, Equatable, Sendable {
             arguments.append("-m")
         }
 
-        arguments.append(rulesPath.path)
+        arguments.append(contentsOf: ruleFiles.map(\.path))
         arguments.append(target.path)
         return arguments
     }
@@ -623,6 +801,39 @@ public struct ScanSummary: Codable, Equatable, Sendable {
     }
 }
 
+public enum ScanOutcome: String, Codable, Equatable, Sendable {
+    case noThreatsFound
+    case threatsFound
+    case incomplete
+    case failed
+
+    public var displayName: String {
+        switch self {
+        case .noThreatsFound:
+            return "No threats found"
+        case .threatsFound:
+            return "Threats found"
+        case .incomplete:
+            return "Incomplete scan"
+        case .failed:
+            return "Scan failed"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .noThreatsFound:
+            return "checkmark.shield.fill"
+        case .threatsFound:
+            return "exclamationmark.shield.fill"
+        case .incomplete:
+            return "exclamationmark.triangle.fill"
+        case .failed:
+            return "xmark.octagon.fill"
+        }
+    }
+}
+
 public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var target: URL
@@ -634,6 +845,9 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public var findings: [ThreatFinding]
     public var summary: ScanSummary
     public var transcript: String
+    public var transcriptWasTruncated: Bool?
+    public var source: String?
+    public var scheduleID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -645,7 +859,10 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         terminationStatus: Int32,
         findings: [ThreatFinding],
         summary: ScanSummary,
-        transcript: String
+        transcript: String,
+        transcriptWasTruncated: Bool? = nil,
+        source: String? = nil,
+        scheduleID: UUID? = nil
     ) {
         self.id = id
         self.target = target
@@ -657,14 +874,69 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         self.findings = findings
         self.summary = summary
         self.transcript = transcript
+        self.transcriptWasTruncated = transcriptWasTruncated
+        self.source = source
+        self.scheduleID = scheduleID
     }
 
     public var foundThreats: Bool {
-        !findings.isEmpty || (summary.infectedFiles ?? 0) > 0 || terminationStatus == 1
+        if !findings.isEmpty {
+            return findings.contains { $0.effectiveKind == .malware }
+        }
+        return (summary.infectedFiles ?? 0) > 0
+            || (backend != .yara && terminationStatus == 1)
     }
 
     public var completedSuccessfully: Bool {
-        terminationStatus == 0 || terminationStatus == 1
+        switch backend {
+        case .clamscan, .clamdscan:
+            return terminationStatus == 0 || terminationStatus == 1
+        case .yara:
+            return terminationStatus == 0
+        }
+    }
+
+    public var hasCoverageIssues: Bool {
+        (summary.totalErrors ?? 0) > 0
+            || findings.contains { $0.effectiveKind != .malware }
+    }
+
+    public var malwareFindings: [ThreatFinding] {
+        findings.filter { $0.effectiveKind == .malware }
+    }
+
+    public var ignoredMalwareFindings: [ThreatFinding] {
+        malwareFindings.filter(\.isIgnored)
+    }
+
+    public var unreviewedMalwareFindings: [ThreatFinding] {
+        malwareFindings.filter { !$0.isIgnored }
+    }
+
+    public var coverageFindings: [ThreatFinding] {
+        findings.filter { $0.effectiveKind != .malware }
+    }
+
+    public var outcome: ScanOutcome {
+        if foundThreats {
+            return .threatsFound
+        }
+        if !completedSuccessfully {
+            return .failed
+        }
+        if hasCoverageIssues {
+            return .incomplete
+        }
+        return .noThreatsFound
+    }
+
+    public func persisted(maxTranscriptCharacters: Int = 65_536) -> ScanReport {
+        guard transcript.count > maxTranscriptCharacters else { return self }
+
+        var copy = self
+        copy.transcript = String(transcript.suffix(maxTranscriptCharacters))
+        copy.transcriptWasTruncated = true
+        return copy
     }
 
     public var diagnosticMessage: String {

@@ -1,8 +1,10 @@
 import ClamAVCore
+import Darwin
 import Foundation
 
 struct LaunchAgentStatus: Equatable {
     var isInstalled: Bool
+    var isLoaded: Bool
     var plistURL: URL
 }
 
@@ -15,6 +17,7 @@ struct LaunchAgentManager {
         let url = try plistURL(for: schedule)
         return LaunchAgentStatus(
             isInstalled: fileManager.fileExists(atPath: url.path),
+            isLoaded: launchctlStatus(arguments: ["print", serviceTarget(for: schedule)]) == 0,
             plistURL: url
         )
     }
@@ -26,7 +29,10 @@ struct LaunchAgentManager {
         databasePath: URL?,
         clamdConfigPath: URL?,
         yaraRulesPath: URL?,
-        outputURL: URL
+        outputDirectory: URL,
+        notifyOnCompletion: Bool,
+        notifyOnMalware: Bool,
+        notifyOnFailure: Bool
     ) throws -> URL {
         let plistURL = try plistURL(for: schedule)
         try fileManager.createDirectory(
@@ -43,10 +49,15 @@ struct LaunchAgentManager {
                 databasePath: databasePath,
                 clamdConfigPath: clamdConfigPath,
                 yaraRulesPath: yaraRulesPath,
-                outputURL: outputURL
+                outputDirectory: outputDirectory,
+                notifyOnCompletion: notifyOnCompletion,
+                notifyOnMalware: notifyOnMalware,
+                notifyOnFailure: notifyOnFailure
             ),
             "StartInterval": max(schedule.intervalMinutes * 60, 60),
             "RunAtLoad": false,
+            "ProcessType": "Background",
+            "LowPriorityIO": true,
             "StandardOutPath": logURL(for: schedule, suffix: "out").path,
             "StandardErrorPath": logURL(for: schedule, suffix: "err").path
         ]
@@ -57,10 +68,33 @@ struct LaunchAgentManager {
             options: 0
         )
         try data.write(to: plistURL, options: .atomic)
+        try fileManager.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: plistURL.path
+        )
         return plistURL
     }
 
+    func load(schedule: ScanSchedule) throws {
+        let status = try status(for: schedule)
+        guard status.isInstalled else {
+            throw ClamAVError.commandFailed("The background schedule is not installed.")
+        }
+        if status.isLoaded {
+            try unload(schedule: schedule)
+        }
+        try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", status.plistURL.path])
+        try runLaunchctl(arguments: ["enable", serviceTarget(for: schedule)])
+    }
+
+    func unload(schedule: ScanSchedule) throws {
+        let status = try status(for: schedule)
+        guard status.isLoaded else { return }
+        try runLaunchctl(arguments: ["bootout", serviceTarget(for: schedule)])
+    }
+
     func uninstall(schedule: ScanSchedule) throws {
+        try unload(schedule: schedule)
         let url = try plistURL(for: schedule)
         if fileManager.fileExists(atPath: url.path) {
             try fileManager.removeItem(at: url)
@@ -71,6 +105,10 @@ struct LaunchAgentManager {
         "io.github.nebyular.clamavstudio.schedule.\(schedule.id.uuidString.lowercased())"
     }
 
+    func serviceTarget(for schedule: ScanSchedule) -> String {
+        "gui/\(getuid())/\(label(for: schedule))"
+    }
+
     private func programArguments(
         schedule: ScanSchedule,
         cliExecutable: URL,
@@ -78,7 +116,10 @@ struct LaunchAgentManager {
         databasePath: URL?,
         clamdConfigPath: URL?,
         yaraRulesPath: URL?,
-        outputURL: URL
+        outputDirectory: URL,
+        notifyOnCompletion: Bool,
+        notifyOnMalware: Bool,
+        notifyOnFailure: Bool
     ) -> [String] {
         var arguments = [
             cliExecutable.path,
@@ -86,7 +127,11 @@ struct LaunchAgentManager {
             "--backend", schedule.backend.rawValue,
             "--profile", schedule.profile.rawValue,
             "--recursive", schedule.recursive ? "true" : "false",
-            "--output", outputURL.path
+            "--schedule-id", schedule.id.uuidString,
+            "--output-dir", outputDirectory.path,
+            "--notify-complete", notifyOnCompletion ? "true" : "false",
+            "--notify-malware", notifyOnMalware ? "true" : "false",
+            "--notify-failure", notifyOnFailure ? "true" : "false"
         ]
 
         if let scannerExecutable {
@@ -118,11 +163,46 @@ struct LaunchAgentManager {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        return library.appendingPathComponent("LaunchAgents", isDirectory: true)
+        let directory = library.appendingPathComponent("LaunchAgents", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
     }
 
     private func logURL(for schedule: ScanSchedule, suffix: String) -> URL {
-        URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("\(label(for: schedule)).\(suffix).log")
+        let base = fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let directory = base
+            .appendingPathComponent("Logs", isDirectory: true)
+            .appendingPathComponent("ClamAV Studio", isDirectory: true)
+        try? fileManager.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        return directory.appendingPathComponent("\(label(for: schedule)).\(suffix).log")
+    }
+
+    private func launchctlStatus(arguments: [String]) -> Int32 {
+        (try? runLaunchctl(arguments: arguments)) ?? -1
+    }
+
+    @discardableResult
+    private func runLaunchctl(arguments: [String]) throws -> Int32 {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = output
+
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            let message = String(decoding: data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw ClamAVError.commandFailed(message.isEmpty ? "launchctl failed." : message)
+        }
+        return process.terminationStatus
     }
 }

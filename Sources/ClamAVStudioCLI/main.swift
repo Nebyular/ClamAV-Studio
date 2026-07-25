@@ -18,7 +18,18 @@ struct ClamAVStudioCLI {
         let databasePath = value(after: "--database", in: arguments)
         let clamdConfigPath = value(after: "--clamd-config", in: arguments)
         let yaraRules = value(after: "--yara-rules", in: arguments)
-        let output = value(after: "--output", in: arguments)
+        let scheduleID = value(after: "--schedule-id", in: arguments).flatMap(UUID.init(uuidString:))
+        let notifyOnCompletion = value(after: "--notify-complete", in: arguments) != "false"
+        let notifyOnMalware = value(after: "--notify-malware", in: arguments) != "false"
+        let notifyOnFailure = value(after: "--notify-failure", in: arguments) != "false"
+        let outputDirectory = value(after: "--output-dir", in: arguments)
+            .map(URL.init(fileURLWithPath:))
+            ?? value(after: "--output", in: arguments)
+                .map(URL.init(fileURLWithPath:))?
+                .deletingLastPathComponent()
+                .appendingPathComponent("Reports", isDirectory: true)
+        let targetURL = URL(fileURLWithPath: target)
+        let startedAt = Date()
 
         let service = ClamAVService()
         let installation = await service.detectInstallation(
@@ -30,7 +41,7 @@ struct ClamAVStudioCLI {
         )
 
         do {
-            let report: ScanReport
+            var report: ScanReport
             if backend == .yara {
                 guard let scanner = scannerPath.map(URL.init(fileURLWithPath:)) ?? installation.yara else {
                     throw ClamAVError.scannerUnavailable
@@ -38,9 +49,13 @@ struct ClamAVStudioCLI {
                 guard let yaraRules else {
                     throw ClamAVError.commandFailed("Missing --yara-rules")
                 }
+                let ruleFiles = try await service.validateYaraRules(
+                    source: URL(fileURLWithPath: yaraRules),
+                    executable: scanner
+                )
                 report = try await service.scanYara(
-                    target: URL(fileURLWithPath: target),
-                    options: YaraScanOptions(rulesPath: URL(fileURLWithPath: yaraRules), recursive: recursive),
+                    target: targetURL,
+                    options: YaraScanOptions(ruleFiles: ruleFiles, recursive: recursive),
                     executable: scanner
                 ) { line in
                     if case .output(let output) = line {
@@ -52,7 +67,7 @@ struct ClamAVStudioCLI {
                     throw ClamAVError.scannerUnavailable
                 }
                 report = try await service.scanStreaming(
-                    target: URL(fileURLWithPath: target),
+                    target: targetURL,
                     options: ScanOptions(
                         profile: profile,
                         recursive: recursive,
@@ -69,12 +84,49 @@ struct ClamAVStudioCLI {
                 }
             }
 
-            if let output {
-                try save(report: report, to: URL(fileURLWithPath: output))
+            report.source = "Background schedule"
+            report.scheduleID = scheduleID
+
+            if let outputDirectory {
+                try ScanReportStore(directory: outputDirectory).save(report)
             }
 
+            let shouldNotify: Bool
+            switch report.outcome {
+            case .noThreatsFound:
+                shouldNotify = notifyOnCompletion
+            case .threatsFound:
+                shouldNotify = notifyOnMalware
+            case .incomplete, .failed:
+                shouldNotify = notifyOnFailure
+            }
+            if shouldNotify {
+                sendNotification(for: report)
+            }
             exit(report.completedSuccessfully ? 0 : Int32(report.terminationStatus))
         } catch {
+            // Persist background failures too. Otherwise a missing scanner,
+            // invalid YARA rule, or inaccessible target is visible only in a
+            // launchd log and the app's History misleadingly stays silent.
+            let report = ScanReport(
+                target: targetURL,
+                profile: profile,
+                backend: backend,
+                startedAt: startedAt,
+                endedAt: Date(),
+                terminationStatus: 2,
+                findings: [],
+                summary: ScanSummary(totalErrors: 1),
+                transcript: error.localizedDescription,
+                source: "Background schedule",
+                scheduleID: scheduleID
+            )
+            if let outputDirectory {
+                try? ScanReportStore(directory: outputDirectory).save(report)
+            }
+            if notifyOnFailure {
+                sendNotification(for: report)
+            }
             fputs("\(error.localizedDescription)\n", stderr)
             exit(1)
         }
@@ -87,26 +139,50 @@ struct ClamAVStudioCLI {
         return arguments[valueIndex]
     }
 
-    private static func save(report: ScanReport, to output: URL) throws {
-        let fileManager = FileManager.default
-        try fileManager.createDirectory(
-            at: output.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
-        var reports: [ScanReport] = []
-        if let data = try? Data(contentsOf: output) {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            reports = (try? decoder.decode([ScanReport].self, from: data)) ?? []
+    private static func sendNotification(for report: ScanReport) {
+        let title: String
+        switch report.outcome {
+        case .noThreatsFound:
+            title = "Scheduled Scan Complete"
+        case .threatsFound:
+            title = "Malware Found"
+        case .incomplete:
+            title = "Scheduled Scan Incomplete"
+        case .failed:
+            title = "Scheduled Scan Failed"
         }
 
-        reports.insert(report, at: 0)
-        reports = Array(reports.prefix(100))
+        let duration = report.endedAt.timeIntervalSince(report.startedAt)
+            .formatted(.number.precision(.fractionLength(1)))
+        let body = "\(report.target.lastPathComponent): \(report.outcome.displayName.lowercased()) in \(duration)s."
+        let appExecutable = URL(fileURLWithPath: CommandLine.arguments[0])
+            .deletingLastPathComponent()
+            .appendingPathComponent("ClamAVStudio")
+        guard FileManager.default.isExecutableFile(atPath: appExecutable.path) else {
+            fputs("Notification delivery failed: ClamAV Studio app executable was not found.\n", stderr)
+            return
+        }
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(reports).write(to: output, options: .atomic)
+        let process = Process()
+        process.executableURL = appExecutable
+        process.arguments = [
+            "--deliver-scheduled-notification",
+            "--notification-title", title,
+            "--notification-body", body,
+            "--notification-route", "scanResults"
+        ]
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus != 0 {
+                fputs(
+                    "Notification delivery failed with exit code \(process.terminationStatus).\n",
+                    stderr
+                )
+            }
+        } catch {
+            fputs("Notification delivery failed: \(error.localizedDescription)\n", stderr)
+        }
     }
 }

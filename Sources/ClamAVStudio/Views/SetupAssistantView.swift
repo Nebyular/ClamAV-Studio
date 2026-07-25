@@ -69,14 +69,16 @@ struct SetupAssistantPanel: View {
                     .disabled(model.workState.isBusy)
                     .help("Check ClamAV, definitions, daemon status, and the selected target again.")
 
-                    Button {
-                        model.runSetupAssistant()
-                    } label: {
-                        Label(model.setupPrimaryActionTitle, systemImage: model.setupNeedsAttention ? "wrench.and.screwdriver" : "checkmark.circle")
+                    if model.setupNeedsAttention {
+                        Button {
+                            model.runSetupAssistant()
+                        } label: {
+                            Label(model.setupPrimaryActionTitle, systemImage: "wrench.and.screwdriver")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.setupPrimaryActionEnabled)
+                        .help("Run the next recommended setup action.")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.workState.isBusy)
-                    .help("Run the next recommended setup action.")
                 }
 
                 Divider()
@@ -90,6 +92,37 @@ struct SetupAssistantPanel: View {
                         }
                     }
                 }
+
+                Divider()
+
+                HStack(spacing: 12) {
+                    Image(systemName: model.fullDiskAccessState == .granted ? "checkmark.circle.fill" : "lock.shield")
+                        .foregroundStyle(model.fullDiskAccessState == .granted ? .green : .secondary)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Protected files")
+                            .font(.headline)
+                        Text(model.fullDiskAccessState.detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button {
+                        model.checkFullDiskAccess()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("Check Full Disk Access again")
+                    if model.fullDiskAccessState != .granted {
+                        Button {
+                            model.openFullDiskAccessSettings()
+                        } label: {
+                            Label("Open Settings", systemImage: "gearshape")
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
             }
             .padding(.vertical, 4)
         } label: {
@@ -157,7 +190,7 @@ private struct SetupStepRow: View {
     private var actionImage: String {
         switch step.id {
         case .scanner:
-            return model.canInstallClamAVWithHomebrew ? "arrow.down.app" : "doc.on.clipboard"
+            return model.canInstallClamAV ? "arrow.down.app" : "arrow.up.forward.app"
         case .updater:
             return "ellipsis.circle"
         case .definitions:
@@ -172,7 +205,7 @@ private struct SetupStepRow: View {
     private var actionHelp: String {
         switch step.id {
         case .scanner:
-            return "Install ClamAV or copy the install command."
+            return "Install ClamAV or open the official Homebrew setup guide."
         case .updater:
             return "Choose the freshclam updater if automatic detection missed it."
         case .definitions:
@@ -187,7 +220,7 @@ private struct SetupStepRow: View {
     private func runAction() {
         switch step.id {
         case .scanner:
-            model.canInstallClamAVWithHomebrew ? model.installClamAVWithHomebrew() : model.copyInstallCommand()
+            model.canInstallClamAV ? model.installClamAVWithHomebrew() : model.openHomebrewInstallGuide()
         case .updater:
             model.chooseUpdaterExecutable()
         case .definitions:

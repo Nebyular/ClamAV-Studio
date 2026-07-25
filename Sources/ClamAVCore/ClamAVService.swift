@@ -79,8 +79,19 @@ public struct ClamAVService {
         return installations
     }
 
-    public func engineUpdatePlans() async -> [EngineUpdatePlan] {
-        await detectPackageManagers().map { packageManager in
+    public func engineUpdatePlans(
+        for installation: ClamAVInstallation? = nil
+    ) async -> [EngineUpdatePlan] {
+        let managers = await detectPackageManagers()
+        let installedExecutable = installation?.scanner
+            ?? installation?.daemonScanner
+            ?? installation?.daemon
+            ?? installation?.updater
+        let applicableManagers = installedExecutable.map { executable in
+            managers.filter { packageManagerOwns(executable, manager: $0) }
+        } ?? managers
+
+        return applicableManagers.map { packageManager in
             switch packageManager.kind {
             case .homebrew:
                 return EngineUpdatePlan(
@@ -113,6 +124,7 @@ public struct ClamAVService {
 
     public func updateEngine(
         plan: EngineUpdatePlan,
+        restartService: Bool = false,
         outputHandler: @escaping @Sendable (String) -> Void
     ) async throws -> EngineUpdateReport {
         let startedAt = Date()
@@ -122,6 +134,18 @@ public struct ClamAVService {
         ) { line in
             outputHandler(line.text)
         }
+        var serviceResult: CommandResult?
+        if result.terminationStatus == 0,
+           restartService,
+           let serviceArguments = plan.serviceArguments {
+            outputHandler("Restarting the ClamAV background service...")
+            serviceResult = try await runner.runStreaming(
+                executable: plan.packageManager.executable,
+                arguments: serviceArguments
+            ) { line in
+                outputHandler(line.text)
+            }
+        }
         let endedAt = Date()
 
         return EngineUpdateReport(
@@ -129,7 +153,9 @@ public struct ClamAVService {
             endedAt: endedAt,
             plan: plan,
             terminationStatus: result.terminationStatus,
-            transcript: result.transcript
+            transcript: result.transcript,
+            serviceTerminationStatus: serviceResult?.terminationStatus,
+            serviceTranscript: serviceResult?.transcript
         )
     }
 
@@ -257,30 +283,12 @@ public struct ClamAVService {
         scanner: URL,
         backend: ScanBackend = .clamscan
     ) async throws -> ScanReport {
-        guard fileManager.isExecutableFile(atPath: scanner.path) else {
-            throw ClamAVError.scannerUnavailable
-        }
-
-        let startedAt = Date()
-        let result = try await runner.run(
-            executable: scanner,
-            arguments: options.arguments(target: target, backend: backend)
-        )
-        let endedAt = Date()
-        let transcript = result.transcript
-        let parsed = Self.parseClamscanTranscript(transcript)
-
-        return ScanReport(
+        try await scanStreaming(
             target: target,
-            profile: options.profile,
-            backend: backend,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            terminationStatus: result.terminationStatus,
-            findings: parsed.findings,
-            summary: parsed.summary,
-            transcript: transcript
-        )
+            options: options,
+            scanner: scanner,
+            backend: backend
+        ) { _ in }
     }
 
     public func scanStreaming(
@@ -304,7 +312,10 @@ public struct ClamAVService {
         }
         let endedAt = Date()
         let transcript = result.transcript
+        let streamed = progressState.snapshot
         let parsed = Self.parseClamscanTranscript(transcript)
+        let findings = (streamed.findings + parsed.findings).uniqued(by: \.rawLine)
+        let summary = streamed.summary.merging(parsed.summary)
 
         return ScanReport(
             target: target,
@@ -313,9 +324,10 @@ public struct ClamAVService {
             startedAt: startedAt,
             endedAt: endedAt,
             terminationStatus: result.terminationStatus,
-            findings: parsed.findings,
-            summary: parsed.summary,
-            transcript: transcript
+            findings: findings,
+            summary: summary,
+            transcript: transcript,
+            transcriptWasTruncated: result.transcriptWasTruncated
         )
     }
 
@@ -338,7 +350,8 @@ public struct ClamAVService {
             progressState.consume(line.text)
         }
         let endedAt = Date()
-        let findings = Self.parseYaraTranscript(result.transcript)
+        let parsedFindings = Self.parseYaraTranscript(result.transcript)
+        let findings = (progressState.findings + parsedFindings).uniqued(by: \.rawLine)
         let summary = ScanSummary(
             scannedFiles: nil,
             infectedFiles: findings.count,
@@ -355,8 +368,70 @@ public struct ClamAVService {
             terminationStatus: result.terminationStatus,
             findings: findings,
             summary: summary,
-            transcript: result.transcript
+            transcript: result.transcript,
+            transcriptWasTruncated: result.transcriptWasTruncated
         )
+    }
+
+    public func resolveYaraRuleFiles(source: URL) throws -> [URL] {
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: source.path, isDirectory: &isDirectory) else {
+            throw ClamAVError.commandFailed("The selected YARA rule source no longer exists.")
+        }
+
+        if !isDirectory.boolValue {
+            guard Self.yaraRuleExtensions.contains(source.pathExtension.lowercased()) else {
+                throw ClamAVError.commandFailed("Choose a .yar or .yara rule file.")
+            }
+            return [source]
+        }
+
+        guard let enumerator = fileManager.enumerator(
+            at: source,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            throw ClamAVError.commandFailed("The selected YARA rules folder could not be read.")
+        }
+
+        let files = enumerator.compactMap { item -> URL? in
+            guard let url = item as? URL else { return nil }
+            guard Self.yaraRuleExtensions.contains(url.pathExtension.lowercased()) else { return nil }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            return values?.isRegularFile == true ? url : nil
+        }
+        .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+
+        guard !files.isEmpty else {
+            throw ClamAVError.commandFailed("No .yar or .yara files were found in the selected folder.")
+        }
+        return files
+    }
+
+    public func validateYaraRules(source: URL, executable: URL) async throws -> [URL] {
+        guard fileManager.isExecutableFile(atPath: executable.path) else {
+            throw ClamAVError.scannerUnavailable
+        }
+
+        let ruleFiles = try resolveYaraRuleFiles(source: source)
+        let probeDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("ClamAV Studio", isDirectory: true)
+            .appendingPathComponent("YARAProbe", isDirectory: true)
+        try fileManager.createDirectory(at: probeDirectory, withIntermediateDirectories: true)
+        let probe = probeDirectory.appendingPathComponent("\(UUID().uuidString).empty")
+        try Data().write(to: probe, options: .atomic)
+        defer { try? fileManager.removeItem(at: probe) }
+
+        let result = try await runner.run(
+            executable: executable,
+            arguments: ruleFiles.map(\.path) + [probe.path]
+        )
+        guard result.terminationStatus == 0 else {
+            throw ClamAVError.commandFailed(
+                "YARA could not load the selected rules: \(ScanReport.diagnosticMessage(from: result.transcript))"
+            )
+        }
+        return ruleFiles
     }
 
     public func updateDefinitions(
@@ -409,10 +484,27 @@ public struct ClamAVService {
         )
     }
 
+    public func reloadDaemonDefinitions(
+        daemonScanner: URL,
+        configPath: URL?
+    ) async throws -> CommandResult {
+        guard fileManager.isExecutableFile(atPath: daemonScanner.path) else {
+            throw ClamAVError.scannerUnavailable
+        }
+
+        var arguments = ["--stdout", "--reload"]
+        if let configPath {
+            arguments.append("--config-file=\(configPath.path)")
+        }
+        return try await runner.run(executable: daemonScanner, arguments: arguments)
+    }
+
     public func definitionReadiness(updater: URL?, database: URL?) -> DefinitionReadiness {
         let layout = updater.flatMap(freshclamLayout(for:))
         let databaseDirectory = existingDirectory(database) ?? firstDirectory(in: Self.databaseSearchPaths)
-        let signatureFiles = databaseDirectory.map(signatureDatabaseFiles(in:)) ?? []
+        let signatureMetadata = databaseDirectory.map(signatureDatabaseMetadata(in:)) ?? []
+        let signatureFiles = signatureMetadata.map(\.name)
+        let latestUpdateAt = signatureMetadata.compactMap(\.modifiedAt).max()
         let databaseState: SignatureDatabaseState
         if databaseDirectory == nil {
             databaseState = .unavailable
@@ -455,6 +547,7 @@ public struct ClamAVService {
             databaseState: databaseState,
             databaseDirectory: databaseDirectory,
             signatureFiles: signatureFiles,
+            latestUpdateAt: latestUpdateAt,
             issues: issues
         )
     }
@@ -512,6 +605,7 @@ public struct ClamAVService {
             break
         }
 
+        let scanLimits = daemonScanLimits(at: configuration)
         do {
             let probeDirectory = fileManager.temporaryDirectory
                 .appendingPathComponent("ClamAV Studio", isDirectory: true)
@@ -536,7 +630,8 @@ public struct ClamAVService {
                     sampleConfigurationPath: sampleConfiguration,
                     canScan: true,
                     statusMessage: "ClamAV daemon is ready.",
-                    diagnosticOutput: result.transcript
+                    diagnosticOutput: result.transcript,
+                    scanLimits: scanLimits
                 )
             }
 
@@ -546,7 +641,8 @@ public struct ClamAVService {
                 sampleConfigurationPath: sampleConfiguration,
                 canScan: false,
                 statusMessage: ScanReport.diagnosticMessage(from: result.transcript),
-                diagnosticOutput: result.transcript
+                diagnosticOutput: result.transcript,
+                scanLimits: scanLimits
             )
         } catch {
             return DaemonReadiness(
@@ -555,7 +651,8 @@ public struct ClamAVService {
                 sampleConfigurationPath: sampleConfiguration,
                 canScan: false,
                 statusMessage: error.localizedDescription,
-                diagnosticOutput: error.localizedDescription
+                diagnosticOutput: error.localizedDescription,
+                scanLimits: scanLimits
             )
         }
     }
@@ -702,6 +799,33 @@ public struct ClamAVService {
             }
     }
 
+    private func daemonScanLimits(at configuration: URL) -> DaemonScanLimits? {
+        guard let contents = try? String(contentsOf: configuration, encoding: .utf8) else {
+            return nil
+        }
+
+        var values: [String: String] = [:]
+        for rawLine in contents.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let parts = line.split(
+                maxSplits: 1,
+                whereSeparator: { $0.isWhitespace }
+            )
+            guard parts.count == 2 else { continue }
+            values[String(parts[0])] = String(parts[1])
+        }
+
+        return DaemonScanLimits(
+            maxFileSize: values["MaxFileSize"],
+            maxScanSize: values["MaxScanSize"],
+            maxRecursion: values["MaxRecursion"],
+            alertsWhenLimitsAreExceeded: values["AlertExceedsMax"].map {
+                ["yes", "true", "1"].contains($0.lowercased())
+            }
+        )
+    }
+
     private func writeGeneratedFreshclamConfiguration(in directory: URL) throws -> URL {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let configuration = """
@@ -729,7 +853,8 @@ public struct ClamAVService {
             "LogRotate yes",
             "DatabaseDirectory \(databaseDirectory.path)",
             "LocalSocket \(socketPath.path)",
-            "FixStaleSocket yes"
+            "FixStaleSocket yes",
+            "AlertExceedsMax yes"
         ]
 
         if let certsDirectory {
@@ -740,10 +865,10 @@ public struct ClamAVService {
         return lines.joined(separator: "\n")
     }
 
-    private func signatureDatabaseFiles(in directory: URL) -> [String] {
+    private func signatureDatabaseMetadata(in directory: URL) -> [(name: String, modifiedAt: Date?)] {
         guard let contents = try? fileManager.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
@@ -755,8 +880,27 @@ public struct ClamAVService {
                 guard values?.isRegularFile == true else { return false }
                 return Self.signatureDatabaseExtensions.contains(url.pathExtension.lowercased())
             }
-            .map(\.lastPathComponent)
-            .sorted()
+            .map { url in
+                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                return (url.lastPathComponent, values?.contentModificationDate)
+            }
+            .sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+    }
+
+    private func packageManagerOwns(
+        _ executable: URL,
+        manager: PackageManagerInstallation
+    ) -> Bool {
+        switch manager.kind {
+        case .homebrew:
+            let prefix = manager.executable
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .standardizedFileURL.path
+            return executable.standardizedFileURL.path.hasPrefix(prefix + "/")
+        case .macPorts:
+            return executable.standardizedFileURL.path.hasPrefix("/opt/local/")
+        }
     }
 
     private func executableSearchPaths() -> [URL] {
@@ -781,6 +925,8 @@ public struct ClamAVService {
 
     private static let databaseSearchPaths = [
         URL(fileURLWithPath: "/opt/homebrew/var/lib/clamav"),
+        URL(fileURLWithPath: "/opt/local/share/clamav"),
+        URL(fileURLWithPath: "/opt/local/var/lib/clamav"),
         URL(fileURLWithPath: "/usr/local/var/lib/clamav"),
         URL(fileURLWithPath: "/var/lib/clamav")
     ]
@@ -802,6 +948,8 @@ public struct ClamAVService {
         "sfp",
         "wdb"
     ]
+
+    private static let yaraRuleExtensions: Set<String> = ["yar", "yara"]
 }
 
 private struct FreshclamLayout {
@@ -844,8 +992,16 @@ public extension ClamAVService {
 
     static func parseYaraFinding(from line: String) -> ThreatFinding? {
         guard !line.isEmpty else { return nil }
-        guard !line.hasPrefix("warning:") else { return nil }
-        guard !line.hasPrefix("error:") else { return nil }
+        let normalized = line.lowercased()
+        let diagnosticPrefixes = [
+            "warning:",
+            "error:",
+            "yara:",
+            "could not ",
+            "cannot ",
+            "invalid "
+        ]
+        guard !diagnosticPrefixes.contains(where: normalized.hasPrefix) else { return nil }
 
         let tokens = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
         guard tokens.count == 2 else { return nil }
@@ -854,7 +1010,10 @@ public extension ClamAVService {
         let remainder = String(tokens[1])
         let path = remainder.hasPrefix("[") ? pathAfterYaraMetadata(remainder) : remainder
 
-        guard !signature.isEmpty, !path.isEmpty else { return nil }
+        // ClamAV Studio always invokes YARA with an absolute target. Requiring
+        // an absolute result path keeps arbitrary diagnostic prose from being
+        // interpreted as a rule match.
+        guard !signature.isEmpty, path.hasPrefix("/") else { return nil }
         return ThreatFinding(filePath: path, signature: "YARA: \(signature)", rawLine: line)
     }
 
@@ -902,9 +1061,16 @@ private final class LockedScanProgressState: @unchecked Sendable {
     private let lock = NSLock()
     private let progressHandler: @Sendable (ScanProgressEvent) -> Void
     private var summary = ScanSummary()
+    private var findings: [ThreatFinding] = []
 
     init(progressHandler: @escaping @Sendable (ScanProgressEvent) -> Void) {
         self.progressHandler = progressHandler
+    }
+
+    var snapshot: (findings: [ThreatFinding], summary: ScanSummary) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (findings, summary)
     }
 
     func consume(_ line: String) {
@@ -914,6 +1080,11 @@ private final class LockedScanProgressState: @unchecked Sendable {
         progressHandler(.output(trimmed))
 
         if let finding = ClamAVService.parseFinding(from: trimmed) {
+            lock.lock()
+            if !findings.contains(where: { $0.rawLine == finding.rawLine }) {
+                findings.append(finding)
+            }
+            lock.unlock()
             progressHandler(.finding(finding))
             return
         }
@@ -934,10 +1105,18 @@ private final class LockedScanProgressState: @unchecked Sendable {
 }
 
 private final class LockedYaraProgressState: @unchecked Sendable {
+    private let lock = NSLock()
     private let progressHandler: @Sendable (ScanProgressEvent) -> Void
+    private var storedFindings: [ThreatFinding] = []
 
     init(progressHandler: @escaping @Sendable (ScanProgressEvent) -> Void) {
         self.progressHandler = progressHandler
+    }
+
+    var findings: [ThreatFinding] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedFindings
     }
 
     func consume(_ line: String) {
@@ -947,6 +1126,11 @@ private final class LockedYaraProgressState: @unchecked Sendable {
         progressHandler(.output(trimmed))
 
         if let finding = ClamAVService.parseYaraFinding(from: trimmed) {
+            lock.lock()
+            if !storedFindings.contains(where: { $0.rawLine == finding.rawLine }) {
+                storedFindings.append(finding)
+            }
+            lock.unlock()
             progressHandler(.finding(finding))
         }
     }
@@ -956,6 +1140,28 @@ private extension Array where Element: Hashable {
     func uniqued() -> [Element] {
         var seen = Set<Element>()
         return filter { seen.insert($0).inserted }
+    }
+}
+
+private extension Array {
+    func uniqued<Key: Hashable>(by keyPath: KeyPath<Element, Key>) -> [Element] {
+        var seen = Set<Key>()
+        return filter { seen.insert($0[keyPath: keyPath]).inserted }
+    }
+}
+
+private extension ScanSummary {
+    func merging(_ other: ScanSummary) -> ScanSummary {
+        ScanSummary(
+            knownViruses: other.knownViruses ?? knownViruses,
+            scannedDirectories: other.scannedDirectories ?? scannedDirectories,
+            scannedFiles: other.scannedFiles ?? scannedFiles,
+            infectedFiles: other.infectedFiles ?? infectedFiles,
+            totalErrors: other.totalErrors ?? totalErrors,
+            dataScanned: other.dataScanned ?? dataScanned,
+            dataRead: other.dataRead ?? dataRead,
+            elapsedSeconds: other.elapsedSeconds ?? elapsedSeconds
+        )
     }
 }
 

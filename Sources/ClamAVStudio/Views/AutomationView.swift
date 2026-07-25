@@ -9,14 +9,14 @@ struct AutomationView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
                         Toggle(isOn: Binding(
-                            get: { model.realTimeWatchEnabled },
-                            set: { model.setRealTimeWatch($0) }
+                            get: { model.folderWatchEnabled },
+                            set: { model.setFolderWatch($0) }
                         )) {
                             HStack(spacing: 6) {
                                 Label("Watch selected target for changes", systemImage: "eye")
                                 HelpButton(
-                                    title: "Real-Time Watch",
-                                    message: "This watches the selected file or folder for changes while ClamAV Studio is open, then starts a scan after activity settles."
+                                    title: "Folder Watch",
+                                    message: "This recursively watches the selected target while ClamAV Studio is open. It waits for writes to settle, queues changes during a scan, and then rescans."
                                 )
                             }
                         }
@@ -28,13 +28,16 @@ struct AutomationView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
+                        Text(model.folderWatchStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
                 } label: {
                     FieldLabel(
-                        "Real-Time Watch",
-                        helpTitle: "Real-Time Watch",
-                        helpMessage: "This is not a kernel-level antivirus shield. It is an app-level watcher for the selected target while the app is running."
+                        "Folder Watch",
+                        helpTitle: "Folder Watch",
+                        helpMessage: "This is not always-on antivirus protection. It is a recursive app-level watcher that works only while ClamAV Studio is running."
                     )
                 }
 
@@ -128,12 +131,14 @@ private struct ScheduleRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                Text("Next run \(schedule.nextRunAt.formatted(date: .abbreviated, time: .shortened)) · \(schedule.backend.displayName)")
+                Text(schedule.isEnabled
+                    ? "Next run \(schedule.nextRunAt.formatted(date: .abbreviated, time: .shortened)) - \(schedule.backend.displayName)"
+                    : "Paused - \(schedule.backend.displayName)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(launchAgentStatus?.isInstalled == true ? "Background agent installed" : "Runs in-app only")
+                Text(backgroundStatus)
                     .font(.caption)
-                    .foregroundStyle(launchAgentStatus?.isInstalled == true ? .green : .secondary)
+                    .foregroundStyle(launchAgentStatus?.isLoaded == true ? .green : .secondary)
             }
 
             Spacer(minLength: 12)
@@ -172,5 +177,14 @@ private struct ScheduleRow: View {
             .controlSize(.small)
         }
         .padding(.vertical, 10)
+    }
+
+    private var backgroundStatus: String {
+        guard let launchAgentStatus, launchAgentStatus.isInstalled else {
+            return "Runs in-app only"
+        }
+        return launchAgentStatus.isLoaded
+            ? "Background schedule loaded"
+            : "Background schedule installed and paused"
     }
 }

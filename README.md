@@ -11,7 +11,9 @@ It is built with SwiftUI and AppKit integration, so the app uses platform-native
 
 ## Status
 
-Version `0.1.0` is release-candidate quality for local testing. Public distribution should use a signed and notarized `.app` inside a `.dmg`; ad-hoc builds are useful for development but will not pass Gatekeeper assessment.
+Version `0.2.0` is the current release line.
+
+Current DMGs are ad-hoc signed because the project does not yet have an Apple Developer ID. They are suitable for testing, but macOS will not treat them like notarized software and users may need to approve the app manually in Privacy & Security.
 
 ## What It Does
 
@@ -20,16 +22,18 @@ Version `0.1.0` is release-candidate quality for local testing. Public distribut
 - Runs normal ClamAV scans, ClamAV Daemon scans, and advanced-only YARA scans.
 - Explains scan modes and profiles in plain language for non-technical users.
 - Keeps YARA and manual path overrides behind advanced/specialist controls.
-- Updates ClamAV definitions through `freshclam`, including Homebrew installs that only provide sample config files.
-- Checks daemon readiness before daemon scans and can generate a local Homebrew-friendly `clamd.conf`.
-- Shows live scan progress, cancellation, scan summaries, findings, and command output.
-- Sends native macOS notifications for scan start, completion, findings, definition updates, and engine update results.
-- Provides explicit quarantine, reveal, restore, and confirmed delete actions.
-- Saves scan history and exports reports.
+- Updates ClamAV definitions through `freshclam`, reloads a running daemon, and shows the latest definition date and time in the menu bar.
+- Checks daemon readiness before daemon scans, explains active daemon limits, and can generate a Homebrew-friendly `clamd.conf`.
+- Shows live scan progress, cancellation, summaries, findings, coverage alerts, errors, and bounded command output.
+- Distinguishes no threats, threats found, incomplete scans, and failed scans.
+- Sends native macOS notifications for scan start, completion, malware, failures, definition activity, and engine updates.
+- Provides explicit checksum-verified quarantine, Restore As, and confirmed permanent deletion.
+- Saves each scan report independently, migrates or clears history on request, and exports readable reports.
+- Lets users quarantine a detection or mark that saved result as ignored without creating a permanent scan exclusion.
 - Supports in-app schedules and optional user LaunchAgent schedules using the bundled CLI helper.
-- Offers a real-time watch mode for the selected target while the app is running.
+- Offers recursive Folder Watch while the app is open, with write settling and queued rescans.
 - Exports diagnostics for support: detected paths, readiness checks, recent activity, and recent command output.
-- Checks GitHub Releases for app updates and opens the latest download page when a newer version is available.
+- Checks GitHub Releases on launch, offers remind/skip choices, and verifies the selected ARM64 DMG before opening it.
 
 ## Safety Model
 
@@ -38,9 +42,12 @@ ClamAV Studio is intentionally conservative:
 - It does not bundle ClamAV.
 - It does not silently install ClamAV.
 - It does not automatically quarantine or delete files.
+- It never presents skipped or errored coverage as a clean scan.
 - It previews package-manager engine updates before running them.
 - It hides research-focused YARA scanning unless advanced options are enabled.
 - It stores security-scoped bookmarks only for user-approved paths needed by scans and schedules.
+- It keeps quarantine files non-executable with private permissions and verifies their recorded SHA-256 digest before restore.
+- It does not provide always-on or kernel-level real-time protection.
 
 ## Requirements
 
@@ -58,7 +65,7 @@ Daemon mode also needs an active `clamd.conf` and a running `clamd` service. If 
 
 ## First Run
 
-Open **Setup** first. It checks:
+The first-run assistant and Home screen check:
 
 - scanner availability
 - updater availability
@@ -66,7 +73,7 @@ Open **Setup** first. It checks:
 - daemon readiness, when daemon mode is selected
 - scan target selection
 
-The primary Setup button runs the next recommended action, such as installing ClamAV through Homebrew, updating definitions, setting up daemon mode, or choosing a target.
+The primary setup action runs the next recommended step, such as installing ClamAV through the detected package manager, updating definitions, setting up daemon mode, or choosing a target. Notification permission is requested only when the user explicitly enables or tests notifications.
 
 ## Build
 
@@ -93,7 +100,7 @@ Parser and command-generation coverage is available as a small executable check:
 swift run ClamAVCoreChecks
 ```
 
-The checks cover scan summary parsing, finding parsing, streaming scan arguments, `clamdscan` arguments, daemon readiness, generated daemon config, YARA parsing/arguments, engine update commands, definition readiness, generated `freshclam` config arguments, and scanned-file progress parsing.
+The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, daemon limits/configuration, YARA validation and error handling, updater configuration, and engine commands.
 
 ## Package A Local App
 
@@ -113,8 +120,8 @@ Override release metadata when needed:
 
 ```sh
 BUNDLE_IDENTIFIER=io.github.nebyular.clamavstudio \
-MARKETING_VERSION=0.1.0 \
-BUILD_NUMBER=100 \
+MARKETING_VERSION=0.2.0 \
+BUILD_NUMBER=2 \
 SWIFTPM_DISABLE_SANDBOX=1 \
 bash Scripts/build-app.sh
 ```
@@ -123,8 +130,8 @@ Configure GitHub Releases update checks at build time:
 
 ```sh
 GITHUB_REPOSITORY=nebyular/ClamAV-Studio \
-MARKETING_VERSION=0.1.0 \
-BUILD_NUMBER=100 \
+MARKETING_VERSION=0.2.0 \
+BUILD_NUMBER=2 \
 SWIFTPM_DISABLE_SANDBOX=1 \
 bash Scripts/build-app.sh
 ```
@@ -136,7 +143,16 @@ The `GITHUB_REPOSITORY` value writes these bundle keys into the packaged app:
 
 If `GITHUB_REPOSITORY` is not set, the build script tries to derive it from a GitHub `origin` remote and then falls back to `nebyular/ClamAV-Studio`. You can also set `APP_RELEASES_URL` and `APP_LATEST_RELEASE_API_URL` directly when hosting releases somewhere else.
 
-On launch, the app checks the configured GitHub Releases feed in the background. It only opens an update window when a newer release is available; manual checks from Settings or the app menu always show the result.
+On launch, the app checks the configured GitHub Releases feed in the background, with a six-hour throttle. It only opens an update window when a newer release is available; manual checks from Settings or the app menu always show the result.
+
+When a compatible DMG asset is available, **Download & Verify**:
+
+1. Downloads the ARM64 DMG into Downloads.
+2. Verifies its exact byte size.
+3. Verifies the SHA-256 digest supplied by GitHub.
+4. Opens the verified DMG for the user.
+
+The app does not silently replace itself. This keeps the update path understandable and works for ad-hoc releases without claiming notarized trust.
 
 ## Signing, DMG, And Release
 
@@ -178,16 +194,17 @@ Verify a built app:
 bash Scripts/verify-release.sh
 ```
 
-Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Public distribution should use Developer ID signing and notarization.
+Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Developer ID signing and notarization remain future release work.
 
 ## Repository Layout
 
-- `Sources/ClamAVCore`: ClamAV detection, scanning, parser, updater, daemon, and YARA logic.
-- `Sources/ClamAVStudio`: SwiftUI macOS app, setup flow, diagnostics, history, quarantine, schedules, and notifications.
+- `Sources/ClamAVCore`: ClamAV detection, scanning, parsers, bounded command execution, report storage, updater, daemon, and YARA logic.
+- `Sources/ClamAVStudio`: SwiftUI app, setup, updates, diagnostics, quarantine, Folder Watch, schedules, and notifications.
 - `Sources/ClamAVStudioCLI`: bundled helper used by LaunchAgent schedules.
 - `Checks/ClamAVCoreChecks`: lightweight executable checks for parser and command behavior.
 - `Scripts`: build, icon, signing, notarization, verification, and DMG packaging scripts.
 - `Packaging`: entitlements and release packaging inputs.
+- `.github/workflows`: macOS build and behavior checks.
 - `docs`: release checklist and macOS design notes.
 
 ## Design Direction

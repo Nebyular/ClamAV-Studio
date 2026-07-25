@@ -34,14 +34,10 @@ ClamAV Studio does not bundle ClamAV and does not move or delete files unless
 you explicitly choose a quarantine or delete action.
 NOTE
 
-# macOS currently warns that this hdiutil create form is deprecated in favor of
-# diskutil image create. Keep this path until the replacement syntax is verified
-# on the release machine because it still produces a valid compressed DMG.
-hdiutil create \
-  -volname "$VOLUME_NAME" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
+diskutil image create from \
+  --format UDZO \
+  --volumeName "$VOLUME_NAME" \
+  "$STAGE_DIR" \
   "$DMG_PATH"
 
 if [[ -n "$DMG_SIGN_IDENTITY" ]]; then

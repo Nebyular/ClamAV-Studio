@@ -1,0 +1,119 @@
+import Foundation
+import UserNotifications
+
+enum NotificationPermissionState: String, Equatable {
+    case notDetermined
+    case denied
+    case authorized
+    case provisional
+    case unknown
+
+    var displayName: String {
+        switch self {
+        case .notDetermined:
+            return "Not requested"
+        case .denied:
+            return "Disabled"
+        case .authorized:
+            return "Allowed"
+        case .provisional:
+            return "Quietly allowed"
+        case .unknown:
+            return "Unknown"
+        }
+    }
+
+    init(_ authorizationStatus: UNAuthorizationStatus) {
+        switch authorizationStatus {
+        case .notDetermined:
+            self = .notDetermined
+        case .denied:
+            self = .denied
+        case .authorized:
+            self = .authorized
+        case .provisional:
+            self = .provisional
+        @unknown default:
+            self = .unknown
+        }
+    }
+}
+
+enum NotificationEvent: String, CaseIterable {
+    case malware
+    case failure
+    case scanStarted
+    case scanCompleted
+    case definitionUpdate
+    case engineUpdate
+    case appUpdate
+
+    var defaultsKey: String {
+        "notifications.\(rawValue)"
+    }
+
+    var defaultEnabled: Bool {
+        true
+    }
+}
+
+enum NotificationRoute: String {
+    case scanResults
+    case quarantine
+    case settings
+}
+
+final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationPresenter()
+
+    var responseHandler: (@Sendable (NotificationRoute) -> Void)?
+
+    private override init() {}
+
+    func configure() {
+        let viewResults = UNNotificationAction(
+            identifier: "VIEW_RESULTS",
+            title: "View Results",
+            options: [.foreground]
+        )
+        let openQuarantine = UNNotificationAction(
+            identifier: "OPEN_QUARANTINE",
+            title: "Open Quarantine",
+            options: [.foreground]
+        )
+        let scanCategory = UNNotificationCategory(
+            identifier: "SCAN_RESULT",
+            actions: [viewResults, openQuarantine],
+            intentIdentifiers: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([scanCategory])
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound, .badge])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let route: NotificationRoute
+        switch response.actionIdentifier {
+        case "OPEN_QUARANTINE":
+            route = .quarantine
+        case "VIEW_RESULTS":
+            route = .scanResults
+        default:
+            let raw = response.notification.request.content.userInfo["route"] as? String
+            route = raw.flatMap(NotificationRoute.init(rawValue:)) ?? .scanResults
+        }
+        responseHandler?(route)
+        completionHandler()
+    }
+}
