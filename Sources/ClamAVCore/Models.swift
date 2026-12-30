@@ -61,6 +61,8 @@ public struct ClamAVInstallation: Equatable, Sendable {
             return daemonScanner
         case .yara:
             return yara
+        case .engine:
+            return daemon
         }
     }
 }
@@ -333,6 +335,8 @@ public struct DaemonConfigurationReport: Equatable, Sendable {
 }
 
 public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// ClamAV Studio's own clamd, kept ready by the app and fed over its socket.
+    case engine
     case clamscan
     case clamdscan
     case yara
@@ -341,6 +345,8 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
+        case .engine:
+            return "Fast Engine"
         case .clamscan:
             return "ClamAV"
         case .clamdscan:
@@ -352,6 +358,8 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var commandName: String {
         switch self {
+        case .engine:
+            return "clamd"
         case .clamscan:
             return "clamscan"
         case .clamdscan:
@@ -363,8 +371,10 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var description: String {
         switch self {
+        case .engine:
+            return "ClamAV Studio keeps a private ClamAV engine loaded and scans with every processor core. Fastest, and needs no setup."
         case .clamscan:
-            return "Runs a normal ClamAV scan directly. Best for most users because it does not require a background service."
+            return "Runs a separate ClamAV process for each scan. Slower to start, but supports the Deep and Archives profiles."
         case .clamdscan:
             return "Sends work to the ClamAV daemon. It can be faster for repeated scans, but requires clamd to be configured and running."
         case .yara:
@@ -374,8 +384,10 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var plainLanguageDetail: String {
         switch self {
+        case .engine:
+            return "Best default. Signatures stay loaded, so scans start instantly and use all processor cores."
         case .clamscan:
-            return "Best default. It starts when you click scan and does not need a background service."
+            return "Loads ClamAV fresh for each scan. Use it for the Deep or Archives profiles."
         case .clamdscan:
             return "For repeat scans or larger folders after daemon setup. It keeps ClamAV running in the background."
         case .yara:
@@ -385,8 +397,10 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var shortDescription: String {
         switch self {
+        case .engine:
+            return "Recommended. Fast, multi-core, no setup."
         case .clamscan:
-            return "Recommended default. Simple, local, no daemon required."
+            return "One-off ClamAV process with selectable profiles."
         case .clamdscan:
             return "Faster repeated scans when a configured clamd service is running."
         case .yara:
@@ -518,7 +532,7 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
             return [.balanced, .deep, .archives]
         case .clamdscan:
             return [.balanced, .multiscan]
-        case .yara:
+        case .yara, .engine:
             return []
         }
     }
@@ -616,19 +630,24 @@ public struct ScanOptions: Codable, Equatable, Sendable {
     public var databasePath: URL?
     public var clamdConfigPath: URL?
     public var streamCleanFiles: Bool
+    /// When set, clamscan reads the files to scan from this newline-separated
+    /// list instead of walking the target itself.
+    public var fileListPath: URL?
 
     public init(
         profile: ScanProfile = .balanced,
         recursive: Bool = true,
         databasePath: URL? = nil,
         clamdConfigPath: URL? = nil,
-        streamCleanFiles: Bool = false
+        streamCleanFiles: Bool = false,
+        fileListPath: URL? = nil
     ) {
         self.profile = profile
         self.recursive = recursive
         self.databasePath = databasePath
         self.clamdConfigPath = clamdConfigPath
         self.streamCleanFiles = streamCleanFiles
+        self.fileListPath = fileListPath
     }
 
     public func arguments(target: URL, backend: ScanBackend) -> [String] {
@@ -637,7 +656,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
             return clamscanArguments(target: target)
         case .clamdscan:
             return clamdscanArguments(target: target)
-        case .yara:
+        case .yara, .engine:
             return []
         }
     }
@@ -646,9 +665,11 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         var arguments = [
             "--stdout",
             "--bell=no",
-            "--alert-exceeds-max=yes",
-            recursive ? "--recursive=yes" : "--recursive=no"
+            "--alert-exceeds-max=yes"
         ]
+        if fileListPath == nil {
+            arguments.append(recursive ? "--recursive=yes" : "--recursive=no")
+        }
 
         arguments.append(streamCleanFiles ? "--verbose" : "--infected")
 
@@ -657,7 +678,11 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         }
 
         arguments.append(contentsOf: profile.additionalArguments)
-        arguments.append(target.path)
+        if let fileListPath {
+            arguments.append("--file-list=\(fileListPath.path)")
+        } else {
+            arguments.append(target.path)
+        }
         return arguments
     }
 
@@ -806,6 +831,7 @@ public enum ScanOutcome: String, Codable, Equatable, Sendable {
     case threatsFound
     case incomplete
     case failed
+    case cancelled
 
     public var displayName: String {
         switch self {
@@ -814,9 +840,11 @@ public enum ScanOutcome: String, Codable, Equatable, Sendable {
         case .threatsFound:
             return "Threats found"
         case .incomplete:
-            return "Incomplete scan"
+            return "Scan incomplete"
         case .failed:
             return "Scan failed"
+        case .cancelled:
+            return "Scan stopped"
         }
     }
 
@@ -830,7 +858,14 @@ public enum ScanOutcome: String, Codable, Equatable, Sendable {
             return "exclamationmark.triangle.fill"
         case .failed:
             return "xmark.octagon.fill"
+        case .cancelled:
+            return "stop.circle.fill"
         }
+    }
+
+    /// True only for a finished scan that checked everything and found nothing.
+    public var isClean: Bool {
+        self == .noThreatsFound
     }
 }
 
@@ -848,6 +883,11 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public var transcriptWasTruncated: Bool?
     public var source: String?
     public var scheduleID: UUID?
+    /// All scanned locations. `target` stays the primary one for older readers.
+    public var targets: [URL]?
+    public var preset: ScanPreset?
+    public var coverage: ScanCoverage?
+    public var wasCancelled: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -862,7 +902,11 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         transcript: String,
         transcriptWasTruncated: Bool? = nil,
         source: String? = nil,
-        scheduleID: UUID? = nil
+        scheduleID: UUID? = nil,
+        targets: [URL]? = nil,
+        preset: ScanPreset? = nil,
+        coverage: ScanCoverage? = nil,
+        wasCancelled: Bool? = nil
     ) {
         self.id = id
         self.target = target
@@ -877,6 +921,10 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         self.transcriptWasTruncated = transcriptWasTruncated
         self.source = source
         self.scheduleID = scheduleID
+        self.targets = targets
+        self.preset = preset
+        self.coverage = coverage
+        self.wasCancelled = wasCancelled
     }
 
     public var foundThreats: Bool {
@@ -884,20 +932,35 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
             return findings.contains { $0.effectiveKind == .malware }
         }
         return (summary.infectedFiles ?? 0) > 0
-            || (backend != .yara && terminationStatus == 1)
+            || ((backend == .clamscan || backend == .clamdscan) && terminationStatus == 1)
     }
 
+    /// Whether the scanner ran to the end. Skipped or unreadable files make a
+    /// scan *incomplete*, not *failed*.
     public var completedSuccessfully: Bool {
         switch backend {
         case .clamscan, .clamdscan:
-            return terminationStatus == 0 || terminationStatus == 1
+            // clamscan and clamdscan exit with 2 when *any* file had an error,
+            // for example one folder macOS would not let them read. If the scan
+            // still produced a summary, it ran to the end.
+            if terminationStatus == 0 || terminationStatus == 1 {
+                return true
+            }
+            return terminationStatus == 2 && summary.scannedFiles != nil
+        case .engine:
+            return terminationStatus != 2
         case .yara:
             return terminationStatus == 0
         }
     }
 
+    public var unreadableCount: Int {
+        coverage?.unreadableCount ?? 0
+    }
+
     public var hasCoverageIssues: Bool {
         (summary.totalErrors ?? 0) > 0
+            || unreadableCount > 0
             || findings.contains { $0.effectiveKind != .malware }
     }
 
@@ -921,6 +984,9 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         if foundThreats {
             return .threatsFound
         }
+        if wasCancelled == true {
+            return .cancelled
+        }
         if !completedSuccessfully {
             return .failed
         }
@@ -928,6 +994,69 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
             return .incomplete
         }
         return .noThreatsFound
+    }
+
+    /// Every scanned location, newest format first.
+    public var allTargets: [URL] {
+        if let targets, !targets.isEmpty {
+            return targets
+        }
+        return [target]
+    }
+
+    /// A short title for lists, e.g. "Quick Scan" or "Downloads".
+    public var displayTitle: String {
+        if let preset, preset != .custom {
+            return preset.displayName
+        }
+        let names = allTargets.map(\.lastPathComponent)
+        if names.count > 1 {
+            return "\(names[0]) and \(names.count - 1) more"
+        }
+        return names.first ?? target.lastPathComponent
+    }
+
+    /// Plain-language result line built from counts, never from raw scanner
+    /// output, e.g. "178 files checked · 1 file too large to scan · 2 items couldn't be read".
+    public var resultSummaryText: String {
+        var parts: [String] = []
+        if let scanned = summary.scannedFiles {
+            parts.append(Self.count(scanned, "file", "files") + " checked")
+        }
+        let malware = malwareFindings.count
+        if malware > 0 {
+            parts.append(Self.count(malware, "threat", "threats"))
+        }
+        let limits = coverageFindings.filter { $0.effectiveKind == .scanLimit }.count
+        if limits > 0 {
+            parts.append(Self.count(limits, "file", "files") + " too large to scan fully")
+        }
+        let encrypted = coverageFindings.filter { $0.effectiveKind == .encrypted }.count
+        if encrypted > 0 {
+            parts.append(Self.count(encrypted, "encrypted file", "encrypted files") + " not checked")
+        }
+        let unreadable = max(unreadableCount, (summary.totalErrors ?? 0))
+        if unreadable > 0 {
+            parts.append(Self.count(unreadable, "item", "items") + " couldn't be read")
+        }
+        if let protected = coverage?.protectedByMacOSCount, protected > 0, parts.count < 4 {
+            parts.append(Self.count(protected, "macOS-private item", "macOS-private items") + " skipped")
+        }
+        if let cloud = coverage?.cloudOnlySkipped, cloud > 0 {
+            parts.append(Self.count(cloud, "cloud-only file", "cloud-only files") + " not downloaded")
+        }
+        if wasCancelled == true {
+            parts.append("stopped early")
+        }
+        if parts.isEmpty {
+            return outcome == .failed ? failureReason : outcome.displayName
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Why a scan failed, without echoing detection lines as errors.
+    public var failureReason: String {
+        Self.diagnosticMessage(from: transcript)
     }
 
     public func persisted(maxTranscriptCharacters: Int = 65_536) -> ScanReport {
@@ -948,10 +1077,18 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+            // Detection lines and clamscan's companion "Virus(es) detected ERROR"
+            // line are results, not reasons for a failure.
+            .filter { !$0.hasSuffix(" FOUND") && !$0.localizedCaseInsensitiveContains("Virus(es) detected") }
+            .filter { !$0.hasPrefix("LibClamAV Warning: ***") }
 
         return lines.first { line in
             line.localizedCaseInsensitiveContains("error")
         } ?? lines.first ?? "No command output was returned."
+    }
+
+    static func count(_ value: Int, _ singular: String, _ plural: String) -> String {
+        "\(value.formatted()) \(value == 1 ? singular : plural)"
     }
 }
 

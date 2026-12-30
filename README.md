@@ -11,12 +11,17 @@ It is built with SwiftUI and AppKit integration, so the app uses platform-native
 
 ## Status
 
-Version `0.2.0` is the current release line.
+Version `0.2.0` is the current release line. `0.3.0` (this branch) adds the fast scan engine, Simple and Advanced interfaces, scan presets and macOS-aware scanning. See `CHANGELOG.md`.
 
 Current DMGs are ad-hoc signed because the project does not yet have an Apple Developer ID. They are suitable for testing, but macOS will not treat them like notarized software and users may need to approve the app manually in Privacy & Security.
 
 ## What It Does
 
+- Offers a **Simple** interface (Quick Scan, Scan Folder…, Full Scan and plain-language results) and an **Advanced** interface with every engine, profile, schedule, exclusion and diagnostic. Switch with View › Show Advanced Interface (⌥⌘A).
+- Scans with a private, app-managed ClamAV engine (`clamd`) that keeps signatures loaded and uses every processor core. Files are opened by the app and handed to clamd by descriptor, so macOS privacy permissions stay with ClamAV Studio. Falls back to `clamscan` when clamd is not installed.
+- Walks files the way macOS expects: it skips the signed system volume, other drives, Time Machine data and iCloud/File Provider placeholders (which would otherwise be downloaded), and it reports exactly what could not be read and why.
+- Scans what you drop onto the window or Dock icon, or choose from Finder's Services menu ("Scan with ClamAV Studio").
+- Optionally checks new downloads as soon as they finish, offers to scan connected drives, and runs daily or weekly schedules in the background, pausing on low battery.
 - Guides first-time setup when ClamAV is missing, definitions are empty, or daemon mode is not ready.
 - Detects common Homebrew, MacPorts, and system paths for `clamscan`, `clamdscan`, `clamd`, `freshclam`, YARA, and ClamAV definitions.
 - Runs normal ClamAV scans, ClamAV Daemon scans, and advanced-only YARA scans.
@@ -100,6 +105,12 @@ Parser and command-generation coverage is available as a small executable check:
 swift run ClamAVCoreChecks
 ```
 
+With ClamAV installed, an end-to-end check starts a private clamd, scans an EICAR fixture through the fast engine and through `clamscan`, and stops the engine again:
+
+```sh
+CLAMAV_STUDIO_INTEGRATION=1 swift run ClamAVCoreChecks
+```
+
 The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, daemon limits/configuration, YARA validation and error handling, updater configuration, and engine commands.
 
 ## Package A Local App
@@ -120,11 +131,12 @@ Override release metadata when needed:
 
 ```sh
 BUNDLE_IDENTIFIER=io.github.nebyular.clamavstudio \
-MARKETING_VERSION=0.2.0 \
-BUILD_NUMBER=2 \
+BUILD_NUMBER=3 \
 SWIFTPM_DISABLE_SANDBOX=1 \
 bash Scripts/build-app.sh
 ```
+
+The marketing version is read from the `VERSION` file. Builds are Apple silicon (`arm64`) by default; set `ARCH` to override.
 
 Configure GitHub Releases update checks at build time:
 
@@ -182,11 +194,13 @@ Developer ID signing:
 SIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)" bash Scripts/sign-app.sh
 ```
 
-Notarize with a stored notarytool profile:
+Notarize with a stored notarytool profile (create it once with `xcrun notarytool store-credentials`; the password is never passed on the command line):
 
 ```sh
 KEYCHAIN_PROFILE=clamav-studio-notary bash Scripts/notarize-app.sh
 ```
+
+Release order: `build-app.sh` → `sign-app.sh` → `notarize-app.sh` → `build-dmg.sh` (with `DMG_SIGN_IDENTITY`) → `DMG_PATH=… notarize-app.sh` to notarize and staple the DMG.
 
 Verify a built app:
 
@@ -198,7 +212,8 @@ Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Deve
 
 ## Repository Layout
 
-- `Sources/ClamAVCore`: ClamAV detection, scanning, parsers, bounded command execution, report storage, updater, daemon, and YARA logic.
+- `Sources/ClamAVCore`: ClamAV detection, the managed clamd engine and socket client, the macOS-aware file enumerator and scan presets, scanning, parsers, bounded command execution, report storage, updater, daemon, and YARA logic.
+- `Sources/CClamdSocket`: small C helper for clamd's descriptor-passing protocol.
 - `Sources/ClamAVStudio`: SwiftUI app, setup, updates, diagnostics, quarantine, Folder Watch, schedules, and notifications.
 - `Sources/ClamAVStudioCLI`: bundled helper used by LaunchAgent schedules.
 - `Checks/ClamAVCoreChecks`: lightweight executable checks for parser and command behavior.

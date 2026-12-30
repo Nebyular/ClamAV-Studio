@@ -29,6 +29,7 @@ struct OperationFailureBanner: View {
             }
             .buttonStyle(.borderless)
             .help("Dismiss")
+            .accessibilityLabel("Dismiss message")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

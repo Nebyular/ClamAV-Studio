@@ -1,12 +1,20 @@
 import ClamAVCore
 import Foundation
+import IOKit.ps
 
+/// Background scan helper run by per-schedule LaunchAgents.
+///
+/// It applies the same scope rules as the app (presets, default exclusions,
+/// cloud-only skipping), uses the app's already-loaded engine when one is
+/// running, and otherwise runs clamscan over an explicit file list.
 @main
 struct ClamAVStudioCLI {
     static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
 
-        guard let target = value(after: "--target", in: arguments) else {
+        let preset = ScanPreset(rawValue: value(after: "--preset", in: arguments) ?? "custom") ?? .custom
+        let target = value(after: "--target", in: arguments)
+        if preset == .custom, target == nil {
             fputs("Missing --target\n", stderr)
             exit(64)
         }
@@ -22,74 +30,103 @@ struct ClamAVStudioCLI {
         let notifyOnCompletion = value(after: "--notify-complete", in: arguments) != "false"
         let notifyOnMalware = value(after: "--notify-malware", in: arguments) != "false"
         let notifyOnFailure = value(after: "--notify-failure", in: arguments) != "false"
+        let skipCloud = value(after: "--skip-cloud", in: arguments) != "false"
+        let includeMedia = value(after: "--include-media", in: arguments) == "true"
+        let pauseOnBattery = value(after: "--pause-on-battery", in: arguments) == "true"
+        let engineSocket = value(after: "--engine-socket", in: arguments)
+        let userExclusions = values(after: "--exclude", in: arguments).map { ExclusionRule($0) }
         let outputDirectory = value(after: "--output-dir", in: arguments)
             .map(URL.init(fileURLWithPath:))
             ?? value(after: "--output", in: arguments)
                 .map(URL.init(fileURLWithPath:))?
                 .deletingLastPathComponent()
                 .appendingPathComponent("Reports", isDirectory: true)
-        let targetURL = URL(fileURLWithPath: target)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let targetURL = target.map(URL.init(fileURLWithPath:)) ?? home
         let startedAt = Date()
+
+        if pauseOnBattery, let reason = powerDeferralReason() {
+            print("Background scan postponed: \(reason).")
+            exit(0)
+        }
 
         let service = ClamAVService()
         let installation = await service.detectInstallation(
-            scannerOverride: scannerPath.map(URL.init(fileURLWithPath:)),
-            daemonScannerOverride: scannerPath.map(URL.init(fileURLWithPath:)),
+            scannerOverride: backend == .clamscan || backend == .engine ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
+            daemonScannerOverride: backend == .clamdscan ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
             updaterOverride: nil,
-            yaraOverride: scannerPath.map(URL.init(fileURLWithPath:)),
+            yaraOverride: backend == .yara ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
             databaseOverride: databasePath.map(URL.init(fileURLWithPath:))
         )
 
         do {
             var report: ScanReport
-            if backend == .yara {
-                guard let scanner = scannerPath.map(URL.init(fileURLWithPath:)) ?? installation.yara else {
-                    throw ClamAVError.scannerUnavailable
-                }
-                guard let yaraRules else {
-                    throw ClamAVError.commandFailed("Missing --yara-rules")
-                }
-                let ruleFiles = try await service.validateYaraRules(
-                    source: URL(fileURLWithPath: yaraRules),
-                    executable: scanner
-                )
+            switch backend {
+            case .yara:
+                guard let scanner = installation.yara else { throw ClamAVError.scannerUnavailable }
+                guard let yaraRules else { throw ClamAVError.commandFailed("Missing --yara-rules") }
+                let ruleFiles = try await service.validateYaraRules(source: URL(fileURLWithPath: yaraRules), executable: scanner)
                 report = try await service.scanYara(
                     target: targetURL,
                     options: YaraScanOptions(ruleFiles: ruleFiles, recursive: recursive),
                     executable: scanner
-                ) { line in
-                    if case .output(let output) = line {
-                        print(output)
-                    }
-                }
-            } else {
-                guard let scanner = scannerPath.map(URL.init(fileURLWithPath:)) ?? installation.executable(for: backend) else {
-                    throw ClamAVError.scannerUnavailable
-                }
+                ) { _ in }
+
+            case .clamdscan:
+                guard let scanner = installation.daemonScanner else { throw ClamAVError.scannerUnavailable }
                 report = try await service.scanStreaming(
                     target: targetURL,
                     options: ScanOptions(
                         profile: profile,
                         recursive: recursive,
                         databasePath: databasePath.map(URL.init(fileURLWithPath:)),
-                        clamdConfigPath: clamdConfigPath.map(URL.init(fileURLWithPath:)),
-                        streamCleanFiles: false
+                        clamdConfigPath: clamdConfigPath.map(URL.init(fileURLWithPath:))
                     ),
                     scanner: scanner,
-                    backend: backend
-                ) { line in
-                    if case .output(let output) = line {
-                        print(output)
-                    }
+                    backend: .clamdscan
+                ) { _ in }
+
+            case .clamscan, .engine:
+                let scope = makeScope(
+                    preset: preset,
+                    target: targetURL,
+                    recursive: recursive,
+                    home: home,
+                    database: installation.signatureDatabase,
+                    skipCloud: skipCloud,
+                    includeMedia: includeMedia,
+                    userExclusions: userExclusions
+                )
+                let workers = max(ProcessInfo.processInfo.activeProcessorCount / 2, 1)
+                let runner = ScanRunner(enumerator: FileEnumerator(home: home.path))
+                if let engineSocket, ClamdClient(socketPath: engineSocket).ping() {
+                    report = await runner.run(
+                        scope: scope,
+                        engine: .socket(path: engineSocket, workers: workers),
+                        preset: preset,
+                        recorder: ScanProgressRecorder(),
+                        priority: .background
+                    )
+                } else {
+                    guard let scanner = installation.scanner else { throw ClamAVError.scannerUnavailable }
+                    report = await runner.run(
+                        scope: scope,
+                        engine: .clamscan(executable: scanner, profile: profile, databasePath: installation.signatureDatabase),
+                        preset: preset,
+                        recorder: ScanProgressRecorder(),
+                        priority: .background
+                    )
                 }
             }
 
             report.source = "Background schedule"
             report.scheduleID = scheduleID
+            if report.preset == nil { report.preset = preset }
 
             if let outputDirectory {
                 try ScanReportStore(directory: outputDirectory).save(report)
             }
+            print("\(report.displayTitle): \(report.outcome.displayName) — \(report.resultSummaryText)")
 
             let shouldNotify: Bool
             switch report.outcome {
@@ -99,15 +136,15 @@ struct ClamAVStudioCLI {
                 shouldNotify = notifyOnMalware
             case .incomplete, .failed:
                 shouldNotify = notifyOnFailure
+            case .cancelled:
+                shouldNotify = false
             }
             if shouldNotify {
                 sendNotification(for: report)
             }
-            exit(report.completedSuccessfully ? 0 : Int32(report.terminationStatus))
+            exit(report.completedSuccessfully ? 0 : 2)
         } catch {
-            // Persist background failures too. Otherwise a missing scanner,
-            // invalid YARA rule, or inaccessible target is visible only in a
-            // launchd log and the app's History misleadingly stays silent.
+            // Persist background failures too, so History does not stay silent.
             let report = ScanReport(
                 target: targetURL,
                 profile: profile,
@@ -119,7 +156,8 @@ struct ClamAVStudioCLI {
                 summary: ScanSummary(totalErrors: 1),
                 transcript: error.localizedDescription,
                 source: "Background schedule",
-                scheduleID: scheduleID
+                scheduleID: scheduleID,
+                preset: preset
             )
             if let outputDirectory {
                 try? ScanReportStore(directory: outputDirectory).save(report)
@@ -132,11 +170,86 @@ struct ClamAVStudioCLI {
         }
     }
 
+    private static func makeScope(
+        preset: ScanPreset,
+        target: URL,
+        recursive: Bool,
+        home: URL,
+        database: URL?,
+        skipCloud: Bool,
+        includeMedia: Bool,
+        userExclusions: [ExclusionRule]
+    ) -> ScanScope {
+        let targets: [ScanTargetSpec]
+        switch preset {
+        case .quick:
+            targets = ScanScope.quickScanTargets(home: home, temporaryDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        case .full:
+            targets = ScanScope.fullScanTargets(home: home)
+        case .custom:
+            targets = [ScanTargetSpec(target)]
+        }
+        let support = home.appendingPathComponent("Library/Application Support/ClamAV Studio")
+        var exclusions = ScanScope.defaultExclusions(appSupportDirectory: support, databaseDirectory: database)
+        if !includeMedia {
+            exclusions += ScanScope.mediaLibraryExclusions
+        }
+        exclusions += userExclusions
+        if preset == .custom {
+            exclusions.removeAll { $0.matches(path: target.path, name: target.lastPathComponent, home: home.path) }
+        }
+        return ScanScope(
+            targets: targets,
+            recursive: recursive,
+            exclusions: exclusions,
+            stayOnTargetVolume: true,
+            skipCloudOnlyFiles: skipCloud
+        )
+    }
+
+    private static func powerDeferralReason() -> String? {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return "Low Power Mode is on"
+        }
+        let thermal = ProcessInfo.processInfo.thermalState
+        if thermal == .serious || thermal == .critical {
+            return "the Mac is running hot"
+        }
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
+        }
+        for source in list {
+            guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
+                  description[kIOPSPowerSourceStateKey] as? String == kIOPSBatteryPowerValue,
+                  let current = description[kIOPSCurrentCapacityKey] as? Int,
+                  let maximum = description[kIOPSMaxCapacityKey] as? Int,
+                  maximum > 0,
+                  Double(current) / Double(maximum) < 0.2 else { continue }
+            return "the battery is below 20%"
+        }
+        return nil
+    }
+
     private static func value(after flag: String, in arguments: [String]) -> String? {
         guard let index = arguments.firstIndex(of: flag) else { return nil }
         let valueIndex = arguments.index(after: index)
         guard valueIndex < arguments.endIndex else { return nil }
         return arguments[valueIndex]
+    }
+
+    private static func values(after flag: String, in arguments: [String]) -> [String] {
+        var result: [String] = []
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            if arguments[index] == flag, arguments.index(after: index) < arguments.endIndex {
+                result.append(arguments[arguments.index(after: index)])
+                index = arguments.index(index, offsetBy: 2)
+            } else {
+                index = arguments.index(after: index)
+            }
+        }
+        return result
     }
 
     private static func sendNotification(for report: ScanReport) {
@@ -150,11 +263,11 @@ struct ClamAVStudioCLI {
             title = "Scheduled Scan Incomplete"
         case .failed:
             title = "Scheduled Scan Failed"
+        case .cancelled:
+            title = "Scheduled Scan Stopped"
         }
 
-        let duration = report.endedAt.timeIntervalSince(report.startedAt)
-            .formatted(.number.precision(.fractionLength(1)))
-        let body = "\(report.target.lastPathComponent): \(report.outcome.displayName.lowercased()) in \(duration)s."
+        let body = "\(report.displayTitle): \(report.resultSummaryText)."
         let appExecutable = URL(fileURLWithPath: CommandLine.arguments[0])
             .deletingLastPathComponent()
             .appendingPathComponent("ClamAVStudio")
@@ -176,10 +289,7 @@ struct ClamAVStudioCLI {
             try process.run()
             process.waitUntilExit()
             if process.terminationStatus != 0 {
-                fputs(
-                    "Notification delivery failed with exit code \(process.terminationStatus).\n",
-                    stderr
-                )
+                fputs("Notification delivery failed with exit code \(process.terminationStatus).\n", stderr)
             }
         } catch {
             fputs("Notification delivery failed: \(error.localizedDescription)\n", stderr)

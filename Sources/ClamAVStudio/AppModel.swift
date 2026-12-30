@@ -135,7 +135,7 @@ struct SetupProgress: Equatable {
     }
 }
 
-private struct EnvironmentSnapshot {
+struct EnvironmentSnapshot {
     var installation: ClamAVInstallation
     var definitionReadiness: DefinitionReadiness
     var daemonReadiness: DaemonReadiness
@@ -188,7 +188,7 @@ final class AppModel: ObservableObject {
     @Published var scanTarget: URL?
     @Published var selectedProfile: ScanProfile = .balanced
     @Published var selectedBackend: ScanBackend = .clamscan
-    @Published var advancedOptionsEnabled: Bool
+    @Published var interfaceMode: InterfaceMode
     @Published var recursiveScan = true
     @Published var liveScan: LiveScanState?
     @Published var reports: [ScanReport] = []
@@ -202,7 +202,7 @@ final class AppModel: ObservableObject {
     @Published var latestAppUpdate: AppUpdateInfo?
     @Published var quarantineItems: [QuarantineItem] = []
     @Published var schedules: [ScanSchedule] = []
-    @Published private(set) var launchAgentStatuses: [UUID: LaunchAgentStatus] = [:]
+    @Published var launchAgentStatuses: [UUID: LaunchAgentStatus] = [:]
     @Published var newScheduleIntervalMinutes = 1440
     @Published var folderWatchEnabled = false
     @Published var folderWatchStatus = "Off"
@@ -221,25 +221,55 @@ final class AppModel: ObservableObject {
     @Published var yaraRulesPath: String
     @Published var clamdConfigPath: String
 
-    private let service: ClamAVService
-    private let defaults: UserDefaults
-    private let fileManager: FileManager
-    private let launchAgentManager: LaunchAgentManager
-    private let bookmarkStore: SecurityScopedBookmarkStore
-    private let storage: AppStorageStore
-    private let quarantineManager: QuarantineManager
-    private let appUpdateService: AppUpdateService
-    private var scanTask: Task<Void, Never>?
-    private var engineUpdateTask: Task<Void, Never>?
-    private var folderWatcher: FolderWatcher?
-    private var folderWatchDebounceTask: Task<Void, Never>?
-    private var folderWatchHasPendingChanges = false
-    private var scheduleTimer: Timer?
-    private var metricsTimer: Timer?
-    private var automaticAppUpdateCheckStarted = false
-    private var reportReloadInProgress = false
-    private var reportStateRevision = 0
-    private var surfacedReportWarnings: Set<String> = []
+    // Scan engine, presets and macOS behaviour
+    @Published var operationError: String?
+    @Published var engineState: ManagedEngineState = .stopped
+    @Published var engineKeepAlive: EngineKeepAlive
+    @Published var includeMediaLibraries: Bool
+    @Published var skipCloudOnlyFiles: Bool
+    @Published var userExclusions: [ExclusionRule]
+    @Published var pauseBackgroundScansOnBattery: Bool
+    @Published var recentTargets: [URL]
+    @Published var downloadsGuardEnabled: Bool
+    @Published var downloadsGuardStatus = "Off"
+    @Published var externalDrivePromptEnabled: Bool
+    @Published var activeScanPreset: ScanPreset?
+    @Published var activeScanTargets: [URL] = []
+    @Published var quarantineIntegrityCache: [UUID: QuarantineIntegrity] = [:]
+    @Published var historySearchText = ""
+
+    let service: ClamAVService
+    let defaults: UserDefaults
+    let fileManager: FileManager
+    let launchAgentManager: LaunchAgentManager
+    let bookmarkStore: SecurityScopedBookmarkStore
+    let storage: AppStorageStore
+    let quarantineManager: QuarantineManager
+    let appUpdateService: AppUpdateService
+    var scanTask: Task<Void, Never>?
+    var scanProgressTask: Task<Void, Never>?
+    var scanRecorder: ScanProgressRecorder?
+    var scanActivity: NSObjectProtocol?
+    var managedEngine: ManagedClamdEngine?
+    var managedEngineKey: String?
+    var engineIdleTask: Task<Void, Never>?
+    var quietScanCount = 0
+    var downloadsWatchers: [FolderWatcher] = []
+    var downloadsPendingPaths: Set<String> = []
+    var downloadsDebounceTask: Task<Void, Never>?
+    var folderWatchPendingPaths: Set<String> = []
+    var volumeObserver: NSObjectProtocol?
+    let powerMonitor = PowerMonitor()
+    var engineUpdateTask: Task<Void, Never>?
+    var folderWatcher: FolderWatcher?
+    var folderWatchDebounceTask: Task<Void, Never>?
+    var folderWatchHasPendingChanges = false
+    var scheduleTimer: Timer?
+    var metricsTimer: Timer?
+    var automaticAppUpdateCheckStarted = false
+    var reportReloadInProgress = false
+    var reportStateRevision = 0
+    var surfacedReportWarnings: Set<String> = []
 
     init(
         service: ClamAVService = ClamAVService(),
@@ -284,9 +314,37 @@ final class AppModel: ObservableObject {
         } else {
             automaticDefinitionUpdatesEnabled = true
         }
-        advancedOptionsEnabled = defaults.bool(forKey: DefaultsKey.advancedOptionsEnabled)
-        if selectedBackend == .yara, !advancedOptionsEnabled {
-            selectedBackend = .clamscan
+        if let savedMode = InterfaceMode(rawValue: defaults.string(forKey: DefaultsKey.interfaceMode) ?? "") {
+            interfaceMode = savedMode
+        } else {
+            // Earlier versions only had an "advanced options" switch.
+            interfaceMode = defaults.bool(forKey: DefaultsKey.advancedOptionsEnabled) ? .advanced : .simple
+        }
+        engineKeepAlive = EngineKeepAlive(rawValue: defaults.string(forKey: DefaultsKey.engineKeepAlive) ?? "") ?? .fifteenMinutes
+        includeMediaLibraries = defaults.bool(forKey: DefaultsKey.includeMediaLibraries)
+        skipCloudOnlyFiles = defaults.object(forKey: DefaultsKey.skipCloudOnlyFiles) as? Bool ?? true
+        pauseBackgroundScansOnBattery = defaults.object(forKey: DefaultsKey.pauseBackgroundScansOnBattery) as? Bool ?? true
+        downloadsGuardEnabled = defaults.bool(forKey: DefaultsKey.downloadsGuardEnabled)
+        externalDrivePromptEnabled = defaults.object(forKey: DefaultsKey.externalDrivePromptEnabled) as? Bool ?? true
+        if let data = defaults.data(forKey: DefaultsKey.userExclusions),
+           let rules = try? JSONDecoder().decode([ExclusionRule].self, from: data) {
+            userExclusions = rules
+        } else {
+            userExclusions = []
+        }
+        recentTargets = (defaults.stringArray(forKey: DefaultsKey.recentTargets) ?? [])
+            .map { URL(fileURLWithPath: $0) }
+            .filter { fileManager.fileExists(atPath: $0.path) }
+        if !defaults.bool(forKey: DefaultsKey.engineMigrationDone) {
+            // The fast engine replaces one-off clamscan runs as the default.
+            if selectedBackend == .clamscan {
+                selectedBackend = .engine
+                defaults.set(ScanBackend.engine.rawValue, forKey: DefaultsKey.selectedBackend)
+            }
+            defaults.set(true, forKey: DefaultsKey.engineMigrationDone)
+        }
+        if interfaceMode == .simple, selectedBackend == .yara || selectedBackend == .clamdscan {
+            selectedBackend = .engine
         }
         let initialProfiles = ScanProfile.available(for: selectedBackend)
         if let first = initialProfiles.first, !initialProfiles.contains(selectedProfile) {
@@ -329,6 +387,11 @@ final class AppModel: ObservableObject {
         refreshLaunchAgentStatuses()
         reloadReports()
         checkFullDiskAccess()
+        refreshQuarantineIntegrity()
+        startVolumeObserver()
+        if downloadsGuardEnabled {
+            startDownloadsGuard()
+        }
     }
 
     var latestReport: ScanReport? {
@@ -375,11 +438,11 @@ final class AppModel: ObservableObject {
         latestAppUpdate?.releaseURL ?? appReleasePageURL
     }
 
-    private var appReleasePageURL: URL? {
+    var appReleasePageURL: URL? {
         bundleURL(forInfoKey: "CSReleaseURL")
     }
 
-    private var appLatestReleaseAPIURL: URL? {
+    var appLatestReleaseAPIURL: URL? {
         bundleURL(forInfoKey: "CSLatestReleaseAPIURL")
     }
 
@@ -390,11 +453,14 @@ final class AppModel: ObservableObject {
             definitionsSetupStep
         ]
 
-        if selectedBackend == .clamdscan {
+        if selectedBackend == .clamdscan, interfaceMode == .advanced {
             steps.append(daemonSetupStep)
         }
 
-        steps.append(targetSetupStep)
+        // Simple mode scans with presets, so no target is needed up front.
+        if interfaceMode == .advanced {
+            steps.append(targetSetupStep)
+        }
         return steps
     }
 
@@ -419,11 +485,11 @@ final class AppModel: ObservableObject {
             return "Update Definitions"
         }
 
-        if selectedBackend == .clamdscan && !daemonReadiness.canScan {
+        if interfaceMode == .advanced, selectedBackend == .clamdscan && !daemonReadiness.canScan {
             return daemonSetupButtonTitle
         }
 
-        if scanTarget == nil {
+        if interfaceMode == .advanced, scanTarget == nil {
             return "Choose Target"
         }
 
@@ -431,11 +497,15 @@ final class AppModel: ObservableObject {
     }
 
     var selectedScanExecutable: URL? {
-        installation.executable(for: selectedBackend)
+        installation.executable(for: resolvedBackend(selectedBackend))
+    }
+
+    var advancedOptionsEnabled: Bool {
+        interfaceMode == .advanced
     }
 
     var visibleBackends: [ScanBackend] {
-        advancedOptionsEnabled ? ScanBackend.allCases : [.clamscan, .clamdscan]
+        advancedOptionsEnabled ? ScanBackend.allCases : [.engine, .clamscan]
     }
 
     var availableProfiles: [ScanProfile] {
@@ -541,6 +611,7 @@ final class AppModel: ObservableObject {
     }
 
     func dismissFailure() {
+        operationError = nil
         if case .failed = workState {
             workState = .idle
         }
@@ -554,8 +625,8 @@ final class AppModel: ObservableObject {
     }
 
     var selectedBackendCanScan: Bool {
-        switch selectedBackend {
-        case .clamscan:
+        switch resolvedBackend(selectedBackend) {
+        case .clamscan, .engine:
             return definitionReadiness.canScanWithClamAV
         case .clamdscan:
             return definitionReadiness.canScanWithClamAV && daemonReadiness.canScan
@@ -622,6 +693,8 @@ final class AppModel: ObservableObject {
             return "Scan incomplete"
         case .failed:
             return "Latest scan failed"
+        case .cancelled:
+            return "Last scan stopped early"
         case .noThreatsFound, .none:
             break
         }
@@ -708,7 +781,7 @@ final class AppModel: ObservableObject {
                 case .quarantine:
                     self?.selection = .quarantine
                 case .settings:
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    SettingsOpener.open()
                 }
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -718,24 +791,6 @@ final class AppModel: ObservableObject {
 
     func enableNotifications() {
         requestNotificationPermission()
-    }
-
-    func chooseScanTarget() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose Scan Target"
-        panel.prompt = "Choose"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        scanTarget = url
-        bookmarkStore.save(url, for: .scanTarget)
-        addActivity("Selected \(url.lastPathComponent) for scanning.", level: .note)
-        if folderWatchEnabled {
-            startFolderWatch()
-        }
     }
 
     func chooseScannerExecutable() {
@@ -839,20 +894,43 @@ final class AppModel: ObservableObject {
         defaults.set(selectedProfile.rawValue, forKey: DefaultsKey.selectedProfile)
         defaults.set(recursiveScan, forKey: DefaultsKey.recursiveScan)
         defaults.set(advancedOptionsEnabled, forKey: DefaultsKey.advancedOptionsEnabled)
+        defaults.set(interfaceMode.rawValue, forKey: DefaultsKey.interfaceMode)
+        defaults.set(engineKeepAlive.rawValue, forKey: DefaultsKey.engineKeepAlive)
+        defaults.set(includeMediaLibraries, forKey: DefaultsKey.includeMediaLibraries)
+        defaults.set(skipCloudOnlyFiles, forKey: DefaultsKey.skipCloudOnlyFiles)
+        defaults.set(pauseBackgroundScansOnBattery, forKey: DefaultsKey.pauseBackgroundScansOnBattery)
+        defaults.set(downloadsGuardEnabled, forKey: DefaultsKey.downloadsGuardEnabled)
+        defaults.set(externalDrivePromptEnabled, forKey: DefaultsKey.externalDrivePromptEnabled)
+        defaults.set(recentTargets.map(\.path), forKey: DefaultsKey.recentTargets)
+        if let data = try? JSONEncoder().encode(userExclusions) {
+            defaults.set(data, forKey: DefaultsKey.userExclusions)
+        }
+        reinstallLoadedBackgroundAgents()
     }
 
     func setAdvancedOptionsEnabled(_ enabled: Bool) {
-        advancedOptionsEnabled = enabled
-        if !enabled, selectedBackend == .yara {
-            selectedBackend = .clamscan
+        setInterfaceMode(enabled ? .advanced : .simple)
+    }
+
+    func setInterfaceMode(_ mode: InterfaceMode) {
+        guard interfaceMode != mode else { return }
+        interfaceMode = mode
+        if mode == .simple {
+            if selectedBackend == .yara || selectedBackend == .clamdscan {
+                selectedBackend = .engine
+            }
+            if selection == .automation || selection == .scan {
+                selection = .overview
+            }
         }
         saveSettings()
+        addActivity("Switched to the \(mode.displayName) interface.", level: .note)
     }
 
     func useClamAVMode() {
-        selectedBackend = .clamscan
+        selectedBackend = .engine
         saveSettings()
-        addActivity("Switched to ClamAV mode.", level: .note)
+        addActivity("Switched to the fast ClamAV engine.", level: .note)
     }
 
     func runSetupAssistant() {
@@ -872,12 +950,12 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if selectedBackend == .clamdscan && !daemonReadiness.canScan {
+        if interfaceMode == .advanced, selectedBackend == .clamdscan && !daemonReadiness.canScan {
             setupDaemon()
             return
         }
 
-        if scanTarget == nil {
+        if interfaceMode == .advanced, scanTarget == nil {
             chooseScanTarget()
             return
         }
@@ -943,6 +1021,7 @@ final class AppModel: ObservableObject {
                     )
                 }
             } catch {
+                workState = .idle
                 fail("Could not install ClamAV: \(error.localizedDescription)")
                 notify(
                     event: .failure,
@@ -1110,206 +1189,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func startScan() {
-        startScan(target: scanTarget, source: "Manual")
-    }
-
-    func startScan(
-        target: URL?,
-        source: String,
-        profile: ScanProfile? = nil,
-        backendOverride: ScanBackend? = nil,
-        recursive: Bool? = nil,
-        scheduleID: UUID? = nil
-    ) {
-        guard !workState.isBusy else { return }
-        let requestedBackend = backendOverride ?? effectiveBackend
-        let backend = requestedBackend
-        if backend == .yara, !advancedOptionsEnabled {
-            fail("YARA scanning is available from Advanced Options.")
-            return
-        }
-        guard let scanner = installation.executable(for: backend) else {
-            fail("\(backend.displayName) was not found.")
-            return
-        }
-        if let readinessIssue = scanReadinessIssue(for: backend) {
-            fail(readinessIssue)
-            return
-        }
-        guard let target else {
-            fail("Choose a scan target first.")
-            return
-        }
-
-        let targetAccess = target.startAccessingSecurityScopedResource()
-        let rulesURL = url(from: yaraRulesPath)
-        let rulesAccess = backend == .yara ? rulesURL?.startAccessingSecurityScopedResource() ?? false : false
-
-        workState = .scanning
-        let startedAt = Date()
-        let requestedProfile = profile ?? selectedProfile
-        let scanProfile = ScanProfile.available(for: backend).contains(requestedProfile)
-            ? requestedProfile
-            : ScanProfile.available(for: backend).first ?? .deep
-        let shouldScanRecursively = recursive ?? recursiveScan
-        liveScan = LiveScanState(target: target, profile: scanProfile, backend: backend, startedAt: startedAt)
-        if backend == .clamdscan {
-            liveScan?.statusMessage = "Preparing daemon scan. File details may arrive in batches."
-        }
-        let options = ScanOptions(
-            profile: scanProfile,
-            recursive: shouldScanRecursively,
-            databasePath: installation.signatureDatabase,
-            clamdConfigPath: backend == .clamdscan ? (url(from: clamdConfigPath) ?? daemonReadiness.configurationPath) : nil,
-            streamCleanFiles: true
-        )
-
-        addActivity("\(source) scan started for \(target.lastPathComponent) using \(backend.displayName).", level: .note)
-        notify(
-            event: .scanStarted,
-            title: "Scan Started",
-            body: "\(target.lastPathComponent) with \(backend.displayName).",
-            route: .scanResults
-        )
-
-        scanTask = Task {
-            do {
-                if backend == .clamdscan {
-                    liveScan?.statusMessage = "Counting files before handing work to clamd..."
-                    let countTask = Task.detached {
-                        Self.estimatedFileCount(for: target, recursive: shouldScanRecursively)
-                    }
-                    let estimatedFileCount = await withTaskCancellationHandler {
-                        await countTask.value
-                    } onCancel: {
-                        countTask.cancel()
-                    }
-                    liveScan?.estimatedFileCount = estimatedFileCount
-                    liveScan?.statusMessage = estimatedFileCount.map {
-                        "Daemon scan running. \($0) file(s) queued; progress updates depend on clamd output."
-                    } ?? "Daemon scan running. Waiting for clamd output."
-                }
-
-                var report: ScanReport
-                if backend == .yara {
-                    guard let rulesURL else {
-                        throw ClamAVError.commandFailed("Choose a YARA rule file or folder before scanning.")
-                    }
-                    liveScan?.statusMessage = "Validating YARA rules before scanning..."
-                    let ruleFiles = try await service.validateYaraRules(
-                        source: rulesURL,
-                        executable: scanner
-                    )
-                    liveScan?.statusMessage = "YARA scan running with \(ruleFiles.count) validated rule file(s)."
-                    report = try await service.scanYara(
-                        target: target,
-                        options: YaraScanOptions(
-                            ruleFiles: ruleFiles,
-                            recursive: shouldScanRecursively
-                        ),
-                        executable: scanner
-                    ) { event in
-                        Task { @MainActor in
-                            self.handleScanProgress(event)
-                        }
-                    }
-                } else {
-                    report = try await service.scanStreaming(
-                        target: target,
-                        options: options,
-                        scanner: scanner,
-                        backend: backend
-                    ) { event in
-                        Task { @MainActor in
-                            self.handleScanProgress(event)
-                        }
-                    }
-                }
-                report.source = source
-                report.scheduleID = scheduleID
-
-                let wasCancelling = liveScan?.isCancelling == true
-                if targetAccess { target.stopAccessingSecurityScopedResource() }
-                if rulesAccess { rulesURL?.stopAccessingSecurityScopedResource() }
-                liveScan = nil
-                scanTask = nil
-                workState = .idle
-
-                if wasCancelling || Task.isCancelled {
-                    addActivity("Scan canceled for \(target.lastPathComponent).", level: .warning)
-                    notify(
-                        event: .failure,
-                        title: "Scan Canceled",
-                        body: target.lastPathComponent,
-                        route: .scanResults
-                    )
-                    finishFolderWatchScanCycle()
-                    return
-                }
-
-                insertReport(report)
-
-                switch report.outcome {
-                case .threatsFound:
-                    addActivity("Scan finished with \(report.malwareFindings.count) malware finding(s).", level: .warning)
-                    notify(
-                        event: .malware,
-                        title: "Malware Found",
-                        body: scanNotificationBody(for: report),
-                        route: .scanResults
-                    )
-                case .noThreatsFound:
-                    addActivity("Scan finished with no threats found.", level: .success)
-                    notify(
-                        event: .scanCompleted,
-                        title: "Scan Complete",
-                        body: scanNotificationBody(for: report),
-                        route: .scanResults
-                    )
-                case .incomplete:
-                    let errors = report.summary.totalErrors ?? 0
-                    addActivity("Scan finished incomplete with \(errors) error(s) and \(report.coverageFindings.count) coverage alert(s).", level: .warning)
-                    notify(
-                        event: .failure,
-                        title: "Scan Incomplete",
-                        body: scanNotificationBody(for: report),
-                        route: .scanResults
-                    )
-                case .failed:
-                    addActivity("Scan failed with exit code \(report.terminationStatus): \(report.diagnosticMessage)", level: .failure)
-                    notify(
-                        event: .failure,
-                        title: "Scan Failed",
-                        body: scanNotificationBody(for: report),
-                        route: .scanResults
-                    )
-                }
-                finishFolderWatchScanCycle()
-            } catch {
-                if targetAccess { target.stopAccessingSecurityScopedResource() }
-                if rulesAccess { rulesURL?.stopAccessingSecurityScopedResource() }
-                liveScan = nil
-                scanTask = nil
-                fail(error.localizedDescription)
-                notify(
-                    event: .failure,
-                    title: "Scan Failed",
-                    body: error.localizedDescription,
-                    route: .scanResults
-                )
-                finishFolderWatchScanCycle()
-            }
-        }
-    }
-
-    func cancelScan() {
-        guard workState == .scanning else { return }
-        liveScan?.isCancelling = true
-        scanTask?.cancel()
-        addActivity("Cancel requested for current scan.", level: .warning)
-    }
-
     func updateDefinitions(source: String = "Manual") {
         guard !workState.isBusy else { return }
         guard let updater = installation.updater else {
@@ -1332,6 +1211,7 @@ final class AppModel: ObservableObject {
         do {
             generatedConfigDirectory = try storage.freshclamDirectory()
         } catch {
+            workState = .idle
             fail("Could not prepare updater configuration: \(error.localizedDescription)")
             return
         }
@@ -1343,7 +1223,6 @@ final class AppModel: ObservableObject {
                     database: database,
                     generatedConfigDirectory: generatedConfigDirectory
                 )
-                workState = .idle
                 definitionReadiness = service.definitionReadiness(
                     updater: installation.updater,
                     database: installation.signatureDatabase
@@ -1394,9 +1273,11 @@ final class AppModel: ObservableObject {
                         }
                     }
 
+                    await reloadManagedEngineDefinitions()
                     let detected = await detectEnvironment()
                     applyEnvironment(detected)
                 } else {
+                    workState = .idle
                     addActivity("Definition update failed with exit code \(report.terminationStatus): \(report.diagnosticMessage)", level: .failure)
                     notify(
                         event: .failure,
@@ -1406,6 +1287,7 @@ final class AppModel: ObservableObject {
                     )
                 }
             } catch {
+                workState = .idle
                 fail(error.localizedDescription)
                 notify(
                     event: .failure,
@@ -1500,6 +1382,7 @@ final class AppModel: ObservableObject {
                     addActivity("Daemon setup needs attention: \(detected.daemonReadiness.statusMessage)", level: .warning)
                 }
             } catch {
+                workState = .idle
                 fail("Could not set up ClamAV daemon: \(error.localizedDescription)")
                 notify(
                     event: .failure,
@@ -1630,6 +1513,7 @@ final class AppModel: ObservableObject {
                 }
             } catch {
                 engineUpdateTask = nil
+                workState = .idle
                 fail("Could not update engine: \(error.localizedDescription)")
                 notify(
                     event: .failure,
@@ -1725,151 +1609,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func quarantine(_ finding: ThreatFinding) {
-        let sourceURL = URL(fileURLWithPath: finding.filePath)
-
-        if quarantinedOriginalPaths.contains(sourceURL.path) {
-            addActivity("\(sourceURL.lastPathComponent) is already quarantined.", level: .note)
-            return
-        }
-
-        guard confirm(
-            title: "Quarantine Item?",
-            message: "Move \(sourceURL.lastPathComponent) into locked ClamAV Studio storage. Its checksum and original location will be recorded before it is made non-executable."
-        ) else {
-            return
-        }
-
-        do {
-            let reportID = reports.first {
-                $0.findings.contains(where: { $0.id == finding.id })
-            }?.id
-            let item = try quarantineManager.quarantine(
-                finding: finding,
-                scanReportID: reportID
-            )
-            quarantineItems.insert(item, at: 0)
-            do {
-                try storage.saveQuarantineItems(quarantineItems)
-            } catch {
-                try? quarantineManager.restore(item, to: sourceURL)
-                quarantineItems.removeAll { $0.id == item.id }
-                throw error
-            }
-            addActivity("Quarantined \(sourceURL.lastPathComponent).", level: .success)
-            notify(
-                event: .malware,
-                title: "Item Quarantined",
-                body: "\(sourceURL.lastPathComponent) was moved to locked quarantine.",
-                route: .quarantine
-            )
-        } catch {
-            fail("Could not quarantine item: \(error.localizedDescription)")
-        }
-    }
-
-    func restore(_ item: QuarantineItem) {
-        let integrity = quarantineManager.integrity(of: item)
-        guard integrity != .missing else {
-            removeQuarantineRecord(item)
-            fail("Quarantined file was not found; record removed.")
-            return
-        }
-        guard integrity != .changed else {
-            fail("This quarantined item failed its checksum check and cannot be restored.")
-            return
-        }
-
-        let panel = NSSavePanel()
-        panel.title = "Restore Quarantined Item"
-        panel.prompt = "Restore"
-        panel.directoryURL = item.originalURL.deletingLastPathComponent()
-        panel.nameFieldStringValue = item.originalURL.lastPathComponent
-        panel.canCreateDirectories = true
-
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        let verificationDetail = integrity == .legacyUnverified
-            ? " This older record has no saved checksum, so verify it again after restoring."
-            : " Its SHA-256 checksum has been verified."
-        guard confirm(
-            title: "Restore Item?",
-            message: "Restore \(item.originalURL.lastPathComponent) to \(destination.path)?\(verificationDetail) Only restore a file when you understand why it was detected."
-        ) else {
-            return
-        }
-
-        do {
-            guard removeQuarantineRecord(item) else { return }
-            do {
-                try quarantineManager.restore(item, to: destination)
-            } catch {
-                quarantineItems.insert(item, at: 0)
-                try? storage.saveQuarantineItems(quarantineItems)
-                throw error
-            }
-            addActivity("Restored \(item.originalURL.lastPathComponent) to \(destination.path).", level: .warning)
-        } catch {
-            fail("Could not restore item: \(error.localizedDescription)")
-        }
-    }
-
-    func quarantineIntegrity(of item: QuarantineItem) -> QuarantineIntegrity {
-        quarantineManager.integrity(of: item)
-    }
-
-    func deletePermanently(_ item: QuarantineItem) {
-        guard confirm(
-            title: "Delete Permanently?",
-            message: "Remove \(item.originalURL.lastPathComponent) from quarantine. This cannot be undone."
-        ) else {
-            return
-        }
-
-        do {
-            guard removeQuarantineRecord(item) else { return }
-            do {
-                try quarantineManager.delete(item)
-            } catch {
-                quarantineItems.insert(item, at: 0)
-                try? storage.saveQuarantineItems(quarantineItems)
-                throw error
-            }
-            addActivity("Deleted quarantined item \(item.originalURL.lastPathComponent).", level: .warning)
-        } catch {
-            fail("Could not delete quarantined item: \(error.localizedDescription)")
-        }
-    }
-
-    func addScheduleFromCurrentTarget() {
-        guard let target = scanTarget else {
-            fail("Choose a scan target before creating a schedule.")
-            return
-        }
-        guard installation.executable(for: effectiveBackend) != nil else {
-            fail("\(effectiveBackend.displayName) was not found.")
-            return
-        }
-        if let readinessIssue = scanReadinessIssue(for: effectiveBackend) {
-            fail("Schedule cannot be created: \(readinessIssue)")
-            return
-        }
-
-        let schedule = ScanSchedule(
-            targetPath: target.path,
-            profile: availableProfiles.contains(selectedProfile)
-                ? selectedProfile
-                : availableProfiles.first ?? .deep,
-            backend: effectiveBackend,
-            recursive: recursiveScan,
-            intervalMinutes: newScheduleIntervalMinutes
-        )
-        schedules.insert(schedule, at: 0)
-        if persistSchedules() {
-            refreshLaunchAgentStatus(for: schedule)
-            addActivity("Scheduled \(target.lastPathComponent) every \(newScheduleIntervalMinutes) minute(s).", level: .success)
-        }
-    }
-
     func toggleSchedule(_ schedule: ScanSchedule) {
         guard let index = schedules.firstIndex(where: { $0.id == schedule.id }) else { return }
         let enabling = !schedules[index].isEnabled
@@ -1905,19 +1644,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func runScheduleNow(_ schedule: ScanSchedule) {
-        guard !workState.isBusy else { return }
-        markScheduleRun(schedule.id)
-        startScan(
-            target: URL(fileURLWithPath: schedule.targetPath),
-            source: "Scheduled",
-            profile: schedule.profile,
-            backendOverride: schedule.backend,
-            recursive: schedule.recursive,
-            scheduleID: schedule.id
-        )
-    }
-
     func deleteSchedule(_ schedule: ScanSchedule) {
         guard confirm(
             title: "Delete Schedule?",
@@ -1950,73 +1676,6 @@ final class AppModel: ObservableObject {
         launchAgentStatuses[schedule.id]
     }
 
-    private func refreshLaunchAgentStatus(for schedule: ScanSchedule) {
-        if let status = try? launchAgentManager.status(for: schedule) {
-            launchAgentStatuses[schedule.id] = status
-        } else {
-            launchAgentStatuses.removeValue(forKey: schedule.id)
-        }
-    }
-
-    private func refreshLaunchAgentStatuses() {
-        var statuses: [UUID: LaunchAgentStatus] = [:]
-        for schedule in schedules {
-            if let status = try? launchAgentManager.status(for: schedule) {
-                statuses[schedule.id] = status
-            }
-        }
-        launchAgentStatuses = statuses
-    }
-
-    func installLaunchAgent(for schedule: ScanSchedule) {
-        guard Bundle.main.bundleURL.path.hasPrefix("/Applications/") else {
-            fail("Move ClamAV Studio to Applications before installing a background schedule. This keeps the schedule working after a DMG is ejected.")
-            return
-        }
-        guard let cliExecutable = cliExecutableURL() else {
-            fail("ClamAVStudioCLI was not found. Build the app bundle with Scripts/build-app.sh first.")
-            return
-        }
-        guard installation.executable(for: schedule.backend) != nil else {
-            fail("\(schedule.backend.displayName) was not found.")
-            return
-        }
-        if let readinessIssue = scanReadinessIssue(for: schedule.backend) {
-            fail("Background agent cannot be installed: \(readinessIssue)")
-            return
-        }
-        guard confirm(
-            title: "Install Background Schedule?",
-            message: "macOS will run this scan even when the ClamAV Studio window is closed. Protected folders may require Full Disk Access, and the embedded scanner path must remain installed in Applications."
-        ) else {
-            return
-        }
-
-        do {
-            _ = try launchAgentManager.install(
-                schedule: schedule,
-                cliExecutable: cliExecutable,
-                scannerExecutable: installation.executable(for: schedule.backend),
-                databasePath: installation.signatureDatabase,
-                clamdConfigPath: schedule.backend == .clamdscan ? (url(from: clamdConfigPath) ?? daemonReadiness.configurationPath) : nil,
-                yaraRulesPath: url(from: yaraRulesPath),
-                outputDirectory: try storage.reportsDirectory(),
-                notifyOnCompletion: notificationIsEnabled(.scanCompleted),
-                notifyOnMalware: notificationIsEnabled(.malware),
-                notifyOnFailure: notificationIsEnabled(.failure)
-            )
-            if schedule.isEnabled {
-                try launchAgentManager.load(schedule: schedule)
-                addActivity("Installed and loaded LaunchAgent for \(schedule.title).", level: .success)
-            } else {
-                addActivity("Installed a paused background schedule for \(schedule.title).", level: .success)
-            }
-            refreshLaunchAgentStatus(for: schedule)
-        } catch {
-            fail("Could not install LaunchAgent: \(error.localizedDescription)")
-        }
-    }
-
     func uninstallLaunchAgent(for schedule: ScanSchedule) {
         do {
             try launchAgentManager.uninstall(schedule: schedule)
@@ -2025,11 +1684,6 @@ final class AppModel: ObservableObject {
         } catch {
             fail("Could not remove LaunchAgent: \(error.localizedDescription)")
         }
-    }
-
-    func setFolderWatch(_ enabled: Bool) {
-        folderWatchEnabled = enabled
-        enabled ? startFolderWatch() : stopFolderWatch()
     }
 
     func revealSupportDirectory() {
@@ -2045,16 +1699,16 @@ final class AppModel: ObservableObject {
         return engineUpdatePlans.first { $0.packageManager.kind == selectedEnginePackageManager }
     }
 
-    private var homebrewPackageManager: PackageManagerInstallation? {
+    var homebrewPackageManager: PackageManagerInstallation? {
         packageManagers.first { $0.kind == .homebrew }
     }
 
-    private var preferredInstallManager: PackageManagerInstallation? {
+    var preferredInstallManager: PackageManagerInstallation? {
         homebrewPackageManager
             ?? packageManagers.first { $0.kind == .macPorts }
     }
 
-    private var scannerSetupStep: SetupStep {
+    var scannerSetupStep: SetupStep {
         if installation.canScan {
             let path = installation.scanner?.path ?? installation.daemonScanner?.path ?? "Detected"
             return SetupStep(
@@ -2088,7 +1742,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private var updaterSetupStep: SetupStep {
+    var updaterSetupStep: SetupStep {
         if let updater = installation.updater {
             return SetupStep(
                 id: .updater,
@@ -2110,7 +1764,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private var definitionsSetupStep: SetupStep {
+    var definitionsSetupStep: SetupStep {
         if definitionReadiness.canScanWithClamAV {
             let count = definitionReadiness.signatureFiles.count
             let ageDetail = definitionReadiness.latestUpdateAt.map {
@@ -2137,7 +1791,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private var daemonSetupStep: SetupStep {
+    var daemonSetupStep: SetupStep {
         if daemonReadiness.canScan {
             return SetupStep(
                 id: .daemon,
@@ -2159,7 +1813,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private var targetSetupStep: SetupStep {
+    var targetSetupStep: SetupStep {
         if let scanTarget {
             return SetupStep(
                 id: .target,
@@ -2181,7 +1835,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func detectEnvironment() async -> EnvironmentSnapshot {
+    func detectEnvironment() async -> EnvironmentSnapshot {
         let detectedInstallation = await service.detectInstallation(
             scannerOverride: url(from: scannerPath),
             daemonScannerOverride: url(from: daemonScannerPath),
@@ -2211,7 +1865,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func detectEnvironmentWithDaemonRetry() async -> EnvironmentSnapshot {
+    func detectEnvironmentWithDaemonRetry() async -> EnvironmentSnapshot {
         var snapshot = await detectEnvironment()
 
         for _ in 0..<5 where !snapshot.daemonReadiness.canScan && snapshot.daemonReadiness.configurationState == .ready {
@@ -2225,7 +1879,7 @@ final class AppModel: ObservableObject {
         return snapshot
     }
 
-    private func applyEnvironment(_ snapshot: EnvironmentSnapshot) {
+    func applyEnvironment(_ snapshot: EnvironmentSnapshot) {
         installation = snapshot.installation
         definitionReadiness = snapshot.definitionReadiness
         daemonReadiness = snapshot.daemonReadiness
@@ -2241,11 +1895,14 @@ final class AppModel: ObservableObject {
         }) {
             selectedDaemonServicePackageManager = daemonSetupServiceManagers.first?.kind
         }
-        workState = .idle
+        if scanTask == nil {
+            workState = .idle
+        }
         runAutomaticDefinitionUpdateIfNeeded()
+        resetManagedEngineIfNeeded()
     }
 
-    private func chooseExecutable(title: String, keyPath: ReferenceWritableKeyPath<AppModel, String>) {
+    func chooseExecutable(title: String, keyPath: ReferenceWritableKeyPath<AppModel, String>) {
         let panel = NSOpenPanel()
         panel.title = title
         panel.prompt = "Choose"
@@ -2260,7 +1917,7 @@ final class AppModel: ObservableObject {
         refreshInstallation()
     }
 
-    private func confirm(title: String, message: String) -> Bool {
+    func confirm(title: String, message: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -2270,7 +1927,7 @@ final class AppModel: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func presentInformation(title: String, message: String) {
+    func presentInformation(title: String, message: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -2279,7 +1936,7 @@ final class AppModel: ObservableObject {
         alert.runModal()
     }
 
-    private func presentAppUpdateResult(_ update: AppUpdateInfo) {
+    func presentAppUpdateResult(_ update: AppUpdateInfo) {
         let alert = NSAlert()
         alert.messageText = update.isNewerThanCurrent
             ? "ClamAV Studio \(update.latestVersion) Is Available"
@@ -2321,46 +1978,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func fail(_ message: String) {
-        workState = .failed(message)
-        scanTask = nil
-        engineUpdateTask = nil
-        liveScan = nil
+    /// Reports a problem. It never touches a running scan or update: those
+    /// own their task and state and clean up after themselves.
+    func fail(_ message: String) {
+        operationError = message
+        if scanTask == nil, engineUpdateTask == nil, !workState.isBusy {
+            workState = .failed(message)
+        }
         addActivity(message, level: .failure)
-    }
-
-    private func handleScanProgress(_ event: ScanProgressEvent) {
-        guard liveScan != nil else { return }
-
-        switch event {
-        case .output(let line):
-            liveScan?.appendTranscriptLine(line)
-        case .scannedFile(let path):
-            liveScan?.currentFile = path
-            liveScan?.scannedFileCount += 1
-        case .finding(let finding):
-            liveScan?.addFinding(finding)
-        case .summary(let summary):
-            liveScan?.summary = summary
-            if let scannedFiles = summary.scannedFiles {
-                liveScan?.scannedFileCount = max(liveScan?.scannedFileCount ?? 0, scannedFiles)
-            }
-        }
-    }
-
-    private func insertReport(_ report: ScanReport) {
-        let compactReport = report.persisted()
-        reportStateRevision &+= 1
-        reports.removeAll { $0.id == compactReport.id }
-        reports.insert(compactReport, at: 0)
-        reports = Array(reports.prefix(50))
-        do {
-            try storage.saveReport(compactReport)
-            persistenceStatus = "Scan history saved."
-        } catch {
-            persistenceStatus = "Could not save scan history: \(error.localizedDescription)"
-            addActivity(persistenceStatus, level: .failure)
-        }
     }
 
     func reloadReports() {
@@ -2388,7 +2013,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func updateIgnoredState(for finding: ThreatFinding, ignoredAt: Date?) {
+    func updateIgnoredState(for finding: ThreatFinding, ignoredAt: Date?) {
         guard let reportIndex = reports.firstIndex(where: {
             $0.findings.contains(where: { $0.id == finding.id })
         }),
@@ -2419,136 +2044,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func startTimers() {
-        metricsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.systemMetrics = SystemMetrics.current(fileManager: self.fileManager)
-                // A file change can settle while another operation is busy.
-                // Revisit the pending queue so it starts promptly once idle.
-                self.runPendingFolderWatchScan()
-            }
-        }
-
-        scheduleTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.runDueSchedules()
-                self.runAutomaticDefinitionUpdateIfNeeded()
-                self.refreshLaunchAgentStatuses()
-                self.reloadReports()
-            }
-        }
-    }
-
-    private func runDueSchedules() {
-        guard !workState.isBusy else { return }
-        guard let schedule = schedules.first(where: {
-            $0.isDue(at: Date()) && launchAgentStatuses[$0.id]?.isLoaded != true
-        }) else {
-            return
-        }
-        markScheduleRun(schedule.id)
-        if let readinessIssue = scanReadinessIssue(for: schedule.backend) {
-            addActivity("Skipped scheduled scan for \(schedule.title): \(readinessIssue)", level: .warning)
-            return
-        }
-        startScan(
-            target: URL(fileURLWithPath: schedule.targetPath),
-            source: "Scheduled",
-            profile: schedule.profile,
-            backendOverride: schedule.backend,
-            recursive: schedule.recursive,
-            scheduleID: schedule.id
-        )
-    }
-
-    private func markScheduleRun(_ id: UUID) {
-        guard let index = schedules.firstIndex(where: { $0.id == id }) else { return }
-        schedules[index].lastRunAt = Date()
-        _ = persistSchedules()
-    }
-
-    private func startFolderWatch() {
-        stopFolderWatch()
-
-        guard let target = scanTarget else {
-            folderWatchEnabled = false
-            fail("Choose a scan target before enabling Folder Watch.")
-            return
-        }
-        if let readinessIssue = scanReadinessIssue(for: effectiveBackend) {
-            folderWatchEnabled = false
-            fail("Folder Watch cannot start: \(readinessIssue)")
-            return
-        }
-
-        do {
-            let watcher = try FolderWatcher(target: target) { [weak self] paths in
-                guard !paths.isEmpty else { return }
-                Task { @MainActor in
-                    self?.handleFolderChanges()
-                }
-            }
-            try watcher.start()
-            folderWatcher = watcher
-            watchedURL = target
-            folderWatchStatus = "Watching recursively while ClamAV Studio is open."
-            addActivity("Folder Watch enabled for \(target.lastPathComponent).", level: .success)
-        } catch {
-            folderWatchEnabled = false
-            folderWatchStatus = "Could not start: \(error.localizedDescription)"
-            fail("Could not watch \(target.lastPathComponent): \(error.localizedDescription)")
-        }
-    }
-
-    private func stopFolderWatch() {
-        folderWatchDebounceTask?.cancel()
-        folderWatchDebounceTask = nil
-        folderWatcher?.stop()
-        folderWatcher = nil
-        folderWatchHasPendingChanges = false
-        watchedURL = nil
-        folderWatchStatus = "Off"
-    }
-
-    private func handleFolderChanges() {
-        guard folderWatchEnabled, watchedURL != nil else { return }
-        folderWatchHasPendingChanges = true
-        folderWatchStatus = "Changes detected. Waiting for files to finish writing..."
-        folderWatchDebounceTask?.cancel()
-        folderWatchDebounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard !Task.isCancelled else { return }
-            Task { @MainActor in
-                self?.runPendingFolderWatchScan()
-            }
-        }
-    }
-
-    private func runPendingFolderWatchScan() {
-        guard folderWatchEnabled, folderWatchHasPendingChanges, let watchedURL else { return }
-        guard !workState.isBusy else {
-            folderWatchStatus = "Changes queued until the current operation finishes."
-            return
-        }
-
-        folderWatchHasPendingChanges = false
-        folderWatchStatus = "Scanning settled changes..."
-        startScan(target: watchedURL, source: "Folder Watch")
-    }
-
-    private func finishFolderWatchScanCycle() {
-        guard folderWatchEnabled else { return }
-        if folderWatchHasPendingChanges {
-            folderWatchStatus = "More changes are waiting. Preparing another scan..."
-            handleFolderChanges()
-        } else {
-            folderWatchStatus = "Watching recursively while ClamAV Studio is open."
-        }
-    }
-
-    private func requestNotificationPermission() {
+    func requestNotificationPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
             Task { @MainActor in
                 guard let self else { return }
@@ -2634,7 +2130,7 @@ final class AppModel: ObservableObject {
         addActivity("Could not open Notification settings.", level: .warning)
     }
 
-    private func notify(
+    func notify(
         event: NotificationEvent,
         title: String,
         body: String,
@@ -2676,24 +2172,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func scanNotificationBody(for report: ScanReport) -> String {
+    func scanNotificationBody(for report: ScanReport) -> String {
         let duration = durationText(report.endedAt.timeIntervalSince(report.startedAt))
-        let files = report.summary.scannedFiles.map { "\($0) file(s)" } ?? "scan"
-
         switch report.outcome {
-        case .threatsFound:
-            return "\(report.malwareFindings.count) malware finding(s) in \(report.target.lastPathComponent). \(files), \(duration)."
-        case .noThreatsFound:
-            return "No threats found in \(report.target.lastPathComponent). \(files), \(duration)."
-        case .incomplete:
-            let errors = report.summary.totalErrors ?? 0
-            return "No threats were reported, but the scan had \(errors) error(s) and \(report.coverageFindings.count) coverage alert(s). \(duration)."
         case .failed:
-            return "\(report.diagnosticMessage) \(duration)."
+            return "\(report.displayTitle): \(report.failureReason)"
+        case .threatsFound, .noThreatsFound, .incomplete, .cancelled:
+            return "\(report.displayTitle): \(report.resultSummaryText) in \(duration)."
         }
     }
 
-    private func durationText(_ interval: TimeInterval) -> String {
+    func durationText(_ interval: TimeInterval) -> String {
         if interval < 1 {
             return interval.formatted(.number.precision(.fractionLength(2))) + "s"
         }
@@ -2707,7 +2196,7 @@ final class AppModel: ObservableObject {
         return "\(minutes)m \(seconds)s"
     }
 
-    private func runAutomaticDefinitionUpdateIfNeeded() {
+    func runAutomaticDefinitionUpdateIfNeeded() {
         guard automaticDefinitionUpdatesEnabled,
               !workState.isBusy,
               installation.updater != nil,
@@ -2721,7 +2210,7 @@ final class AppModel: ObservableObject {
         updateDefinitions(source: "Automatic")
     }
 
-    private func engineUpdateIsAvailable(
+    func engineUpdateIsAvailable(
         in transcript: String,
         manager: PackageManagerKind
     ) -> Bool {
@@ -2739,7 +2228,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func persistSchedules() -> Bool {
+    func persistSchedules() -> Bool {
         do {
             try storage.saveSchedules(schedules)
             persistenceStatus = "Schedules saved."
@@ -2751,7 +2240,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func reconcileScheduleRuns(with reports: [ScanReport]) {
+    func reconcileScheduleRuns(with reports: [ScanReport]) {
         var changed = false
         for index in schedules.indices {
             guard let latestRun = reports
@@ -2790,21 +2279,21 @@ final class AppModel: ObservableObject {
         addActivity("Could not open Full Disk Access settings.", level: .warning)
     }
 
-    private func definitionUpdateAvailableNames(in transcript: String) -> [String] {
+    func definitionUpdateAvailableNames(in transcript: String) -> [String] {
         uniqueNames(
             from: transcript,
             matching: "database available for download"
         )
     }
 
-    private func updatedDefinitionNames(in transcript: String) -> [String] {
+    func updatedDefinitionNames(in transcript: String) -> [String] {
         uniqueNames(
             from: transcript,
             matching: "updated (version"
         )
     }
 
-    private func uniqueNames(from transcript: String, matching marker: String) -> [String] {
+    func uniqueNames(from transcript: String, matching marker: String) -> [String] {
         var seen: Set<String> = []
         var names: [String] = []
 
@@ -2821,24 +2310,29 @@ final class AppModel: ObservableObject {
         return names
     }
 
-    private func addActivity(_ message: String, level: ActivityEntry.Level) {
+    func addActivity(_ message: String, level: ActivityEntry.Level) {
         activity.insert(ActivityEntry(date: Date(), level: level, message: message), at: 0)
         activity = Array(activity.prefix(100))
     }
 
-    private func url(from path: String) -> URL? {
+    func url(from path: String) -> URL? {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : URL(fileURLWithPath: trimmed)
     }
 
-    private func bundleURL(forInfoKey key: String) -> URL? {
+    func bundleURL(forInfoKey key: String) -> URL? {
         guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : URL(string: trimmed)
     }
 
-    private func scanReadinessIssue(for backend: ScanBackend) -> String? {
-        switch backend {
+    func scanReadinessIssue(for backend: ScanBackend) -> String? {
+        switch resolvedBackend(backend) {
+        case .engine:
+            if installation.scanner == nil && installation.daemon == nil {
+                return "ClamAV is not installed."
+            }
+            return definitionReadiness.canScanWithClamAV ? nil : "ClamAV signatures are not ready: \(definitionReadiness.statusMessage)."
         case .clamscan:
             return definitionReadiness.canScanWithClamAV ? nil : "ClamAV signatures are not ready: \(definitionReadiness.statusMessage)."
         case .clamdscan:
@@ -2862,7 +2356,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    nonisolated private static func estimatedFileCount(for target: URL, recursive: Bool) -> Int? {
+    nonisolated static func estimatedFileCount(for target: URL, recursive: Bool) -> Int? {
         let fileManager = FileManager.default
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: target.path, isDirectory: &isDirectory) else {
@@ -2903,7 +2397,7 @@ final class AppModel: ObservableObject {
         return count
     }
 
-    private func cliExecutableURL() -> URL? {
+    func cliExecutableURL() -> URL? {
         let bundled = Bundle.main.bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("MacOS", isDirectory: true)
@@ -2924,7 +2418,7 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func removeQuarantineRecord(_ item: QuarantineItem) -> Bool {
+    func removeQuarantineRecord(_ item: QuarantineItem) -> Bool {
         let previousItems = quarantineItems
         quarantineItems.removeAll { $0.id == item.id }
         do {
@@ -2940,7 +2434,17 @@ final class AppModel: ObservableObject {
 
 }
 
-private enum DefaultsKey {
+enum DefaultsKey {
+    static let interfaceMode = "interfaceMode"
+    static let engineKeepAlive = "engineKeepAlive"
+    static let includeMediaLibraries = "includeMediaLibraries"
+    static let skipCloudOnlyFiles = "skipCloudOnlyFiles"
+    static let userExclusions = "userExclusions"
+    static let pauseBackgroundScansOnBattery = "pauseBackgroundScansOnBattery"
+    static let recentTargets = "recentTargets"
+    static let downloadsGuardEnabled = "downloadsGuardEnabled"
+    static let externalDrivePromptEnabled = "externalDrivePromptEnabled"
+    static let engineMigrationDone = "engineMigrationDone"
     static let scannerPath = "scannerPath"
     static let daemonScannerPath = "daemonScannerPath"
     static let daemonPath = "daemonPath"

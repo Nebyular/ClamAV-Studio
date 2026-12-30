@@ -27,8 +27,9 @@ ClamAV Studio
 
 Drag ClamAV Studio.app to Applications, then open it.
 
-On first launch, open Setup. The app will check whether ClamAV is installed,
-whether definitions are ready, and what needs attention before you scan.
+On first launch, a setup assistant checks whether ClamAV is installed and
+whether definitions are ready, and lets you choose the Simple or Advanced
+interface. Reopen it any time from Home while setup needs attention.
 
 ClamAV Studio does not bundle ClamAV and does not move or delete files unless
 you explicitly choose a quarantine or delete action.

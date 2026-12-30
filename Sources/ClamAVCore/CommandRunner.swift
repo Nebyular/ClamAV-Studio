@@ -58,6 +58,23 @@ public protocol CommandRunning: Sendable {
         arguments: [String],
         outputHandler: @escaping @Sendable (CommandOutputLine) -> Void
     ) async throws -> CommandResult
+    func runStreaming(
+        executable: URL,
+        arguments: [String],
+        qualityOfService: QualityOfService,
+        outputHandler: @escaping @Sendable (CommandOutputLine) -> Void
+    ) async throws -> CommandResult
+}
+
+public extension CommandRunning {
+    func runStreaming(
+        executable: URL,
+        arguments: [String],
+        qualityOfService _: QualityOfService,
+        outputHandler: @escaping @Sendable (CommandOutputLine) -> Void
+    ) async throws -> CommandResult {
+        try await runStreaming(executable: executable, arguments: arguments, outputHandler: outputHandler)
+    }
 }
 
 public struct ProcessCommandRunner: CommandRunning {
@@ -72,6 +89,20 @@ public struct ProcessCommandRunner: CommandRunning {
         arguments: [String],
         outputHandler: @escaping @Sendable (CommandOutputLine) -> Void
     ) async throws -> CommandResult {
+        try await runStreaming(
+            executable: executable,
+            arguments: arguments,
+            qualityOfService: .default,
+            outputHandler: outputHandler
+        )
+    }
+
+    public func runStreaming(
+        executable: URL,
+        arguments: [String],
+        qualityOfService: QualityOfService,
+        outputHandler: @escaping @Sendable (CommandOutputLine) -> Void
+    ) async throws -> CommandResult {
         let processBox = LockedProcessBox()
 
         return try await withTaskCancellationHandler {
@@ -79,6 +110,7 @@ public struct ProcessCommandRunner: CommandRunning {
                 runProcess(
                     executable: executable,
                     arguments: arguments,
+                    qualityOfService: qualityOfService,
                     processBox: processBox,
                     outputHandler: outputHandler,
                     continuation: continuation
@@ -92,6 +124,7 @@ public struct ProcessCommandRunner: CommandRunning {
     private func runProcess(
         executable: URL,
         arguments: [String],
+        qualityOfService: QualityOfService,
         processBox: LockedProcessBox,
         outputHandler: @escaping @Sendable (CommandOutputLine) -> Void,
         continuation: CheckedContinuation<CommandResult, Error>
@@ -106,28 +139,42 @@ public struct ProcessCommandRunner: CommandRunning {
 
         process.executableURL = executable
         process.arguments = arguments
+        process.qualityOfService = qualityOfService
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = standardOutput
         process.standardError = standardError
         processBox.set(process)
 
+        // All reads happen on one serial queue, so the final drain in the
+        // termination handler cannot interleave with a late readability callback.
+        let readQueue = DispatchQueue(label: "io.github.nebyular.clamavstudio.command-output")
+
         standardOutput.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            outputBuffer.append(data)
-            outputLines.append(data)
+            readQueue.sync {
+                outputBuffer.append(data)
+                outputLines.append(data)
+            }
         }
 
         standardError.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            errorBuffer.append(data)
-            errorLines.append(data)
+            readQueue.sync {
+                errorBuffer.append(data)
+                errorLines.append(data)
+            }
         }
 
         process.terminationHandler = { terminatedProcess in
             standardOutput.fileHandleForReading.readabilityHandler = nil
             standardError.fileHandleForReading.readabilityHandler = nil
 
-            let remainingOutput = standardOutput.fileHandleForReading.readDataToEndOfFile()
-            let remainingError = standardError.fileHandleForReading.readDataToEndOfFile()
+            let (remainingOutput, remainingError) = readQueue.sync {
+                (
+                    standardOutput.fileHandleForReading.readDataToEndOfFile(),
+                    standardError.fileHandleForReading.readDataToEndOfFile()
+                )
+            }
             outputBuffer.append(remainingOutput)
             errorBuffer.append(remainingError)
             outputLines.append(remainingOutput)
@@ -232,6 +279,13 @@ private final class LockedProcessBox: @unchecked Sendable {
 
         guard let process, process.isRunning else { return }
         process.terminate()
+
+        // Escalate if the tool ignores SIGTERM, so Stop always stops.
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak process] in
+            guard let process, process.isRunning, process.processIdentifier == pid else { return }
+            kill(pid, SIGKILL)
+        }
     }
 }
 

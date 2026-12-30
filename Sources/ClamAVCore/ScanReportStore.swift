@@ -62,6 +62,16 @@ public struct ScanReportStore {
         }
     }
 
+    public func remove(id: UUID) throws {
+        try prepareDirectory()
+        try withLock(exclusive: true) {
+            let url = directory.appendingPathComponent("\(id.uuidString.lowercased()).json")
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     @discardableResult
     public func removeAll() throws -> Int {
         try prepareDirectory()

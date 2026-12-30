@@ -1,4 +1,5 @@
 import ClamAVCore
+import Darwin
 import Foundation
 
 enum QuarantineIntegrity: Equatable {
@@ -22,6 +23,11 @@ struct QuarantineManager {
         }
 
         let attributes = try fileManager.attributesOfItem(atPath: source.path)
+        // attributesOfItem does not follow symlinks. Quarantining a link would
+        // move the link but chmod its target, so links are refused.
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw ClamAVError.commandFailed("Only regular files can be quarantined. This item is a link, folder or special file.")
+        }
         let originalPermissions = (attributes[.posixPermissions] as? NSNumber)?.intValue
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value
         let sourceDigest = try FileDigest.sha256(of: source)
@@ -108,6 +114,7 @@ struct QuarantineManager {
                     ofItemAtPath: destination.path
                 )
             }
+            Self.markAsDownloaded(destination)
         } catch {
             if fileManager.fileExists(atPath: destination.path),
                !fileManager.fileExists(atPath: item.quarantinedPath) {
@@ -118,6 +125,15 @@ struct QuarantineManager {
                 )
             }
             throw error
+        }
+    }
+
+    /// Adds the com.apple.quarantine flag, so Gatekeeper checks a restored
+    /// app or script again before it can run.
+    static func markAsDownloaded(_ url: URL) {
+        let value = String(format: "0081;%08x;ClamAV Studio;", Int(Date().timeIntervalSince1970))
+        _ = value.withCString { pointer in
+            setxattr(url.path, "com.apple.quarantine", pointer, strlen(pointer), 0, XATTR_NOFOLLOW)
         }
     }
 

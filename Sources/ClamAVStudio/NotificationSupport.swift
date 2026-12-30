@@ -53,7 +53,8 @@ enum NotificationEvent: String, CaseIterable {
     }
 
     var defaultEnabled: Bool {
-        true
+        // A notification for every scan start is noise; the window already shows it.
+        self != .scanStarted
     }
 }
 
@@ -67,6 +68,9 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationPresenter()
 
     var responseHandler: (@Sendable (NotificationRoute) -> Void)?
+    var volumeScanHandler: (@Sendable (String) -> Void)?
+
+    static let volumeCategory = "VOLUME_MOUNTED"
 
     private override init() {}
 
@@ -86,7 +90,17 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             actions: [viewResults, openQuarantine],
             intentIdentifiers: []
         )
-        UNUserNotificationCenter.current().setNotificationCategories([scanCategory])
+        let scanVolume = UNNotificationAction(
+            identifier: "SCAN_VOLUME",
+            title: "Scan Drive",
+            options: [.foreground]
+        )
+        let volumeCategory = UNNotificationCategory(
+            identifier: Self.volumeCategory,
+            actions: [scanVolume],
+            intentIdentifiers: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([scanCategory, volumeCategory])
         UNUserNotificationCenter.current().delegate = self
     }
 
@@ -103,6 +117,15 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        let userInfo = response.notification.request.content.userInfo
+        if let volumePath = userInfo["volumePath"] as? String {
+            if response.actionIdentifier == "SCAN_VOLUME" || response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                volumeScanHandler?(volumePath)
+            }
+            completionHandler()
+            return
+        }
+
         let route: NotificationRoute
         switch response.actionIdentifier {
         case "OPEN_QUARANTINE":

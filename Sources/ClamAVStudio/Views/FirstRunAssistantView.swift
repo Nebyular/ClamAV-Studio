@@ -29,11 +29,31 @@ struct FirstRunAssistantView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if case .failed(let message) = model.workState {
+                    if let message = model.operationError {
                         OperationFailureBanner(
                             message: message,
                             dismissAction: model.dismissFailure
                         )
+                    }
+
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("How do you want to use ClamAV Studio?")
+                                .font(.headline)
+                            Picker("Interface", selection: Binding(
+                                get: { model.interfaceMode },
+                                set: { model.setInterfaceMode($0) }
+                            )) {
+                                Text("Keep it simple: three scan buttons and plain-language results").tag(InterfaceMode.simple)
+                                Text("Show me everything: engines, profiles, schedules and diagnostics").tag(InterfaceMode.advanced)
+                            }
+                            .pickerStyle(.radioGroup)
+                            .labelsHidden()
+                            Text("You can switch any time from the View menu or Settings.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
                     }
 
                     SetupAssistantPanel(compact: false)
@@ -72,6 +92,7 @@ struct FirstRunAssistantView: View {
                 Button("Continue Later") {
                     model.postponeFirstRun()
                 }
+                .keyboardShortcut(.cancelAction)
 
                 Spacer()
 
@@ -90,6 +111,7 @@ struct FirstRunAssistantView: View {
                         Label("Start Using ClamAV Studio", systemImage: "checkmark")
                     }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(18)

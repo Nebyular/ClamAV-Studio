@@ -3,21 +3,40 @@ import SwiftUI
 
 struct FindingsList: View {
     var findings: [ThreatFinding]
+    /// The scan's outcome. Only a fully clean scan shows the green "all clear".
+    var outcome: ScanOutcome = .noThreatsFound
     var quarantinedPaths: Set<String> = []
     var quarantineAction: ((ThreatFinding) -> Void)?
     var ignoreAction: ((ThreatFinding) -> Void)?
     var reviewAgainAction: ((ThreatFinding) -> Void)?
+    var quarantineAllAction: (([ThreatFinding]) -> Void)?
+
+    private var pendingFindings: [ThreatFinding] {
+        findings.filter { !$0.isIgnored && !quarantinedPaths.contains($0.filePath) }
+    }
 
     var body: some View {
         if findings.isEmpty {
-            EmptyStateView(
-                systemImage: "checkmark.shield",
-                title: "No Malware Findings",
-                detail: "No malware was reported in this result."
-            )
-            .frame(maxWidth: .infinity, minHeight: 112)
+            emptyState
+                .frame(maxWidth: .infinity, minHeight: 112)
         } else {
             VStack(alignment: .leading, spacing: 10) {
+                if let quarantineAllAction, pendingFindings.count > 1 {
+                    HStack {
+                        Text("\(pendingFindings.count) items need a decision")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            quarantineAllAction(pendingFindings)
+                        } label: {
+                            Label("Quarantine All", systemImage: "shippingbox.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    Divider()
+                }
                 ForEach(findings) { finding in
                     FindingRow(
                         finding: finding,
@@ -32,6 +51,36 @@ struct FindingsList: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        switch outcome {
+        case .noThreatsFound, .threatsFound:
+            EmptyStateView(
+                systemImage: "checkmark.shield",
+                title: "No Malware Findings",
+                detail: "No malware was reported in this result."
+            )
+        case .incomplete:
+            EmptyStateView(
+                systemImage: "exclamationmark.shield",
+                title: "No Malware in the Files Checked",
+                detail: "Some items couldn't be checked, so this is not a complete all-clear."
+            )
+        case .failed:
+            EmptyStateView(
+                systemImage: "xmark.shield",
+                title: "No Result",
+                detail: "The scan did not run, so nothing was checked."
+            )
+        case .cancelled:
+            EmptyStateView(
+                systemImage: "stop.circle",
+                title: "Nothing Found Before Stopping",
+                detail: "The scan was stopped early, so not everything was checked."
+            )
         }
     }
 }

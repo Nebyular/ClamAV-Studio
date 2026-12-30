@@ -8,6 +8,37 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                Picker("Interface", selection: Binding(
+                    get: { model.interfaceMode },
+                    set: { model.setInterfaceMode($0) }
+                )) {
+                    ForEach(InterfaceMode.allCases) { mode in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mode.displayName)
+                            Text(mode.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+            } header: {
+                Text("Interface")
+            } footer: {
+                Text("Switch any time from View › Show Advanced Interface (⌥⌘A). Your settings are kept either way.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ScanningSettingsSection()
+
+            if model.interfaceMode == .advanced {
+                ExclusionsSettingsSection()
+            }
+
+            if model.interfaceMode == .advanced {
+            Section {
                 FieldLabel(
                     "Default mode",
                     helpTitle: "Default Scan Mode",
@@ -72,26 +103,16 @@ struct SettingsView: View {
                 }
             } header: {
                 FieldLabel(
-                    "Scan Defaults",
+                    "Advanced Scan Defaults",
                     helpTitle: "Scan Defaults",
                     helpMessage: "These are the everyday choices used when you press Scan. Balanced ClamAV with folder scanning on is the safest default for most people."
                 )
             }
 
-            Section {
-                Toggle(isOn: Binding(
-                    get: { model.advancedOptionsEnabled },
-                    set: { model.setAdvancedOptionsEnabled($0) }
-                )) {
-                    HStack(spacing: 6) {
-                        Label("Show YARA scanning", systemImage: "slider.horizontal.3")
-                        HelpButton(
-                            title: "YARA",
-                            message: "YARA is for custom malware research rules. Most users should leave this off unless they have rules from a trusted source."
-                        )
-                    }
-                }
+            }
 
+            if model.interfaceMode == .advanced {
+            Section {
                 if model.advancedOptionsEnabled {
                     PathSettingRow(
                         title: "YARA app",
@@ -119,10 +140,11 @@ struct SettingsView: View {
                 }
             } header: {
                 FieldLabel(
-                    "Specialist Options",
-                    helpTitle: "Specialist Options",
-                    helpMessage: "These are hidden by default because they are for researchers or unusual workflows. Normal ClamAV scanning does not need them."
+                    "YARA",
+                    helpTitle: "YARA",
+                    helpMessage: "YARA is for custom malware research rules. Choose YARA as the engine on the Scan page to use them."
                 )
+            }
             }
 
             Section {
@@ -402,7 +424,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(24)
         .navigationTitle("Settings")
     }
 
@@ -419,6 +440,7 @@ struct SettingsView: View {
 }
 
 private struct PathSettingRow: View {
+    @EnvironmentObject private var model: AppModel
     var title: String
     var placeholder: String
     var detail: String
@@ -439,6 +461,8 @@ private struct PathSettingRow: View {
             TextField(placeholder, text: $text)
                 .textFieldStyle(.roundedBorder)
                 .frame(minWidth: 280)
+                // Typed paths are saved when editing ends, not on every keystroke.
+                .onSubmit { model.saveSettings() }
 
             Button {
                 chooseAction()
@@ -497,5 +521,105 @@ private struct DetectedPathRow: View {
 
             Spacer(minLength: 0)
         }
+    }
+}
+
+/// Engine, cloud files and media libraries: settings both interfaces share.
+private struct ScanningSettingsSection: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Section {
+            Picker("Keep the scanning engine loaded", selection: Binding(
+                get: { model.engineKeepAlive },
+                set: { model.setEngineKeepAlive($0) }
+            )) {
+                ForEach(EngineKeepAlive.allCases) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            Toggle("Skip files that are only stored in iCloud or other cloud services", isOn: Binding(
+                get: { model.skipCloudOnlyFiles },
+                set: { model.skipCloudOnlyFiles = $0; model.saveSettings() }
+            ))
+            Toggle("Include Photos, Music and TV libraries in Full Scans", isOn: Binding(
+                get: { model.includeMediaLibraries },
+                set: { model.includeMediaLibraries = $0; model.saveSettings() }
+            ))
+        } header: {
+            Text("Scanning")
+        } footer: {
+            Text("The engine keeps about 1 GB of signatures in memory so scans start instantly. Skipping cloud-only files avoids downloading them just to scan them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Paths and name patterns that every scan skips.
+private struct ExclusionsSettingsSection: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var newPattern = ""
+
+    var body: some View {
+        Section {
+            if model.userExclusions.isEmpty {
+                Text("No custom exclusions. macOS system files, other drives and ClamAV Studio's own data are always skipped.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(model.userExclusions) { rule in
+                HStack {
+                    Image(systemName: rule.pattern.contains("/") ? "folder" : "textformat")
+                        .foregroundStyle(.secondary)
+                    Text(rule.pattern)
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button {
+                        model.userExclusions.removeAll { $0 == rule }
+                        model.saveSettings()
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove exclusion \(rule.pattern)")
+                }
+            }
+            HStack {
+                TextField("New exclusion", text: $newPattern, prompt: Text("*.vmdk or ~/Projects/build"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addPattern)
+                Button("Add", action: addPattern)
+                    .disabled(newPattern.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Choose Folder…") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseDirectories = true
+                    panel.canChooseFiles = true
+                    panel.allowsMultipleSelection = true
+                    panel.prompt = "Exclude"
+                    guard panel.runModal() == .OK else { return }
+                    for url in panel.urls where !model.userExclusions.contains(where: { $0.pattern == url.path }) {
+                        model.userExclusions.append(ExclusionRule(url.path))
+                    }
+                    model.saveSettings()
+                }
+            }
+        } header: {
+            Text("Exclusions")
+        } footer: {
+            Text("A pattern with a / matches a path (~ is your home folder); without one it matches a file or folder name anywhere. Exclusions apply to every scan, including background schedules.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func addPattern() {
+        let pattern = newPattern.trimmingCharacters(in: .whitespaces)
+        guard !pattern.isEmpty, !model.userExclusions.contains(where: { $0.pattern == pattern }) else { return }
+        model.userExclusions.append(ExclusionRule(pattern))
+        model.saveSettings()
+        newPattern = ""
     }
 }

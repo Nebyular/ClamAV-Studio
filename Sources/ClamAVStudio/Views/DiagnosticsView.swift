@@ -299,9 +299,11 @@ private struct DiagnosticRow: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 2) {
+                // Multi-line values (daemon output, transcripts) are shown in full.
                 Text(value)
-                    .lineLimit(1)
+                    .lineLimit(value.contains("\n") ? 12 : 1)
                     .truncationMode(.middle)
+                    .font(value.contains("\n") ? .caption.monospaced() : .body)
                     .textSelection(.enabled)
 
                 if let detail, !detail.isEmpty {

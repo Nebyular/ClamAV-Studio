@@ -1,3 +1,4 @@
+import ClamAVCore
 import SwiftUI
 
 struct QuarantineView: View {
@@ -5,127 +6,158 @@ struct QuarantineView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                GroupBox {
-                    if model.quarantineItems.isEmpty {
-                        EmptyStateView(
-                            systemImage: "shippingbox",
-                            title: "No Quarantined Items",
-                            detail: "Reviewed findings can be moved here."
-                        )
-                        .frame(maxWidth: .infinity, minHeight: 220)
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(model.quarantineItems) { item in
-                                QuarantineRow(
-                                    item: item,
-                                    integrity: model.quarantineIntegrity(of: item),
-                                    restoreAction: { model.restore(item) },
-                                    deleteAction: { model.deletePermanently(item) }
-                                )
-                                if item.id != model.quarantineItems.last?.id {
-                                    Divider()
-                                }
-                            }
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Files kept where they can't run")
+                            .font(.headline)
+                        Text("Quarantined files are moved out of place, locked and excluded from backups and Spotlight. Restore one only if you know why it was detected.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if model.interfaceMode == .advanced, model.quarantineItems.count > 1 {
+                        Button(role: .destructive) {
+                            model.deleteAllQuarantined()
+                        } label: {
+                            Label("Delete All", systemImage: "trash")
                         }
                     }
-                } label: {
-                    FieldLabel(
-                        "Quarantine",
-                        helpTitle: "Quarantine",
-                        helpMessage: "Quarantine moves a detected file into ClamAV Studio storage so it cannot be opened from its original location. Restore puts it back; Delete removes the quarantined copy."
+                }
+                .padding(.bottom, 4)
+
+                if model.quarantineItems.isEmpty {
+                    EmptyStateView(
+                        systemImage: "shippingbox",
+                        title: "Nothing in Quarantine",
+                        detail: "Files you quarantine from a scan result appear here."
                     )
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
+                    ForEach(model.quarantineItems) { item in
+                        QuarantineRow(item: item, integrity: model.quarantineIntegrity(of: item))
+                            .panelBackground(padding: 14)
+                    }
                 }
             }
             .padding(24)
             .frame(maxWidth: 980, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .navigationTitle("Quarantine")
+        .onAppear { model.refreshQuarantineIntegrity() }
     }
 }
 
 private struct QuarantineRow: View {
+    @EnvironmentObject private var model: AppModel
     var item: QuarantineItem
-    var integrity: QuarantineIntegrity
-    var restoreAction: () -> Void
-    var deleteAction: () -> Void
+    var integrity: QuarantineIntegrity?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "shippingbox.fill")
+            Image(systemName: "doc.badge.ellipsis")
+                .font(.title3)
                 .foregroundStyle(.orange)
-                .frame(width: 22)
+                .frame(width: 24)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text(item.signature)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.originalURL.lastPathComponent)
                     .font(.headline)
                     .lineLimit(1)
-                Text(item.originalPath)
-                    .font(.subheadline.monospaced())
+                Text("Found in \(item.originalURL.deletingLastPathComponent().lastPathComponent) · quarantined \(item.quarantinedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                Text(item.quarantinedAt.formatted(date: .abbreviated, time: .shortened))
+                Text(item.signature)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Label(integrityLabel, systemImage: integrityIcon)
-                    if let fileSize = item.fileSize {
-                        Text(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
+                    .textSelection(.enabled)
+
+                if model.interfaceMode == .advanced {
+                    Text(item.originalPath)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        integrityLabel
+                        if let size = item.fileSize {
+                            Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                        }
+                        if let sha = item.sha256 {
+                            Text("SHA-256 \(sha.prefix(12))…")
+                                .font(.caption.monospaced())
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(sha, forType: .string)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Copy the full SHA-256 checksum")
+                            .accessibilityLabel("Copy checksum")
+                        }
                     }
-                    if let sha256 = item.sha256 {
-                        Text("SHA-256 \(sha256.prefix(12))...")
-                            .textSelection(.enabled)
-                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    integrityLabel
+                        .font(.caption)
                 }
-                .font(.caption)
-                .foregroundStyle(integrity == .changed || integrity == .missing ? .red : .secondary)
             }
 
             Spacer(minLength: 12)
 
-            Button {
-                restoreAction()
-            } label: {
-                Label("Restore As...", systemImage: "arrow.uturn.backward")
-            }
-            .controlSize(.small)
-            .disabled(integrity == .changed || integrity == .missing)
-            .help("Verify the item, then choose where to restore it.")
+            VStack(alignment: .trailing, spacing: 6) {
+                Button {
+                    model.restoreToOriginalLocation(item)
+                } label: {
+                    Label("Restore", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(integrity == .changed || integrity == .missing)
+                .help("Put the file back where it was found.")
 
-            Button(role: .destructive) {
-                deleteAction()
-            } label: {
-                Label("Delete", systemImage: "trash")
+                if model.interfaceMode == .advanced {
+                    Button {
+                        model.restore(item)
+                    } label: {
+                        Label("Restore As…", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(integrity == .changed || integrity == .missing)
+                }
+
+                Button(role: .destructive) {
+                    model.deletePermanently(item)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
             }
             .controlSize(.small)
-            .help("Permanently remove the quarantined copy.")
+            .fixedSize()
         }
-        .padding(.vertical, 10)
     }
 
-    private var integrityLabel: String {
+    @ViewBuilder
+    private var integrityLabel: some View {
         switch integrity {
+        case .none:
+            Label("Checking…", systemImage: "hourglass")
+                .foregroundStyle(.secondary)
         case .verified:
-            return "Verified"
+            Label("Verified", systemImage: "checkmark.seal")
+                .foregroundStyle(.green)
         case .legacyUnverified:
-            return "Legacy record"
+            Label("No checksum recorded", systemImage: "questionmark.circle")
+                .foregroundStyle(.secondary)
         case .changed:
-            return "Checksum mismatch"
+            Label("Changed since quarantine", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
         case .missing:
-            return "File missing"
-        }
-    }
-
-    private var integrityIcon: String {
-        switch integrity {
-        case .verified:
-            return "checkmark.seal"
-        case .legacyUnverified:
-            return "questionmark.diamond"
-        case .changed, .missing:
-            return "exclamationmark.triangle"
+            Label("File missing", systemImage: "xmark.octagon")
+                .foregroundStyle(.red)
         }
     }
 }

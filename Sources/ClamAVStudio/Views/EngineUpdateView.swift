@@ -53,6 +53,7 @@ struct EngineUpdateView: View {
                                     Label("Preview", systemImage: "doc.text.magnifyingglass")
                                 }
                                 .help("Check whether a ClamAV engine update is available without installing it.")
+                                .disabled(model.workState.isBusy)
 
                                 Spacer()
 
@@ -110,8 +111,7 @@ private struct CommandPreview: View {
             Text(command)
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
-                .lineLimit(2)
-                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

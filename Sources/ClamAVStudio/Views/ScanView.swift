@@ -1,67 +1,62 @@
 import ClamAVCore
 import SwiftUI
 
+/// The Advanced scan page: presets, a chosen target with engine and profile
+/// controls, then the latest result.
 struct ScanView: View {
     @EnvironmentObject private var model: AppModel
 
+    private var isBusy: Bool { model.workState.isBusy }
+
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                Color.clear.frame(height: 0).id("top")
+                // Progress is always first, so starting a scan is never invisible.
+                if let liveScan = model.liveScan {
+                    ScanProgressCard(liveScan: liveScan, showsTranscript: true)
+                }
+
                 GroupBox {
-                    HStack(spacing: 12) {
-                        Image(systemName: targetSymbol)
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(model.scanTarget?.lastPathComponent ?? "No target selected")
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text(model.scanTarget?.path ?? "Choose a file or folder to scan.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-
-                        Spacer(minLength: 12)
-
-                        Button {
-                            model.chooseScanTarget()
-                        } label: {
-                            Label("Choose", systemImage: "folder.badge.plus")
-                        }
-                        .disabled(model.workState.isBusy)
-                    }
-                    .padding(.vertical, 3)
+                    ScanPresetButtons()
+                        .padding(.vertical, 4)
                 } label: {
                     FieldLabel(
-                        "Target",
-                        helpTitle: "Scan Target",
-                        helpMessage: "This is the file or folder ClamAV Studio will check. For a first test, pick Downloads or a specific file instead of an entire drive."
+                        "Scan Now",
+                        helpTitle: "Scan Now",
+                        helpMessage: "Quick Scan checks where malware usually lands. Full Scan checks your home folder, apps and shared folders, skipping macOS system files, other drives and cloud-only files. You can also drop files onto this window or the Dock icon."
                     )
                 }
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 14) {
+                        targetRow
+
+                        Divider()
+
                         FieldLabel(
-                            "Scan Mode",
-                            helpTitle: "Scan Mode",
-                            helpMessage: "ClamAV is the normal one-click scanner. ClamAV Daemon can be faster for repeat work after setup. YARA is for custom research rules and stays behind Advanced Options."
+                            "Engine",
+                            helpTitle: "Scan Engine",
+                            helpMessage: "Fast Engine keeps ClamAV loaded and uses every processor core; it is the best choice for almost everything. ClamAV runs a separate process per scan and offers the Deep and Archives profiles. ClamAV Daemon uses a clamd you configured yourself. YARA uses custom research rules."
                         )
 
-                        Picker("", selection: $model.selectedBackend) {
+                        Picker("Engine", selection: $model.selectedBackend) {
                             ForEach(model.visibleBackends) { backend in
                                 Text(backend.displayName).tag(backend)
                             }
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                         .onChange(of: model.selectedBackend) { _ in
                             model.selectedBackendDidChange()
                         }
 
                         BackendDetailView(backend: model.selectedBackend)
+
+                        if model.selectedBackend == .engine {
+                            EngineStatusRow()
+                        }
 
                         if model.selectedBackend == .clamdscan {
                             DaemonReadinessView()
@@ -69,40 +64,32 @@ struct ScanView: View {
 
                         if model.selectedBackend == .yara {
                             YaraReadinessView()
-                        } else {
+                        } else if !model.availableProfiles.isEmpty {
                             FieldLabel(
                                 model.selectedBackend == .clamdscan ? "Daemon strategy" : "Profile",
                                 helpTitle: model.selectedBackend == .clamdscan ? "Daemon Strategy" : "Scan Profile",
                                 helpMessage: model.selectedBackend == .clamdscan
-                                    ? "The daemon's depth and archive limits come from clamd.conf. Standard and Multiscan only change how the selected target is handed to that running daemon."
-                                    : "Profiles adjust how hard ClamAV looks. More thorough profiles can take longer, especially on archives, backup folders, or large downloads."
+                                    ? "The daemon's depth and archive limits come from clamd.conf. Standard and Multiscan only change how the target is handed to it."
+                                    : "Profiles adjust how hard ClamAV looks. More thorough profiles take longer, especially on archives and backups."
                             )
 
-                            Picker("", selection: $model.selectedProfile) {
+                            Picker("Profile", selection: $model.selectedProfile) {
                                 ForEach(model.availableProfiles) { profile in
                                     Text(profile.displayName(for: model.selectedBackend)).tag(profile)
                                 }
                             }
                             .pickerStyle(.segmented)
+                            .labelsHidden()
                             .onChange(of: model.selectedProfile) { _ in
                                 model.saveSettings()
                             }
 
-                            ScanProfileDetail(
-                                profile: model.selectedProfile,
-                                backend: model.selectedBackend
-                            )
+                            ScanProfileDetail(profile: model.selectedProfile, backend: model.selectedBackend)
                         }
 
                         if model.selectedBackend != .clamdscan {
                             Toggle(isOn: $model.recursiveScan) {
-                                HStack(spacing: 6) {
-                                    Label("Scan folders inside folders", systemImage: "point.3.connected.trianglepath.dotted")
-                                    HelpButton(
-                                        title: "Folder Depth",
-                                        message: "When this is on, scanning a folder also scans folders inside it. Leave it on for normal use."
-                                    )
-                                }
+                                Label("Scan folders inside folders", systemImage: "point.3.connected.trianglepath.dotted")
                             }
                             .toggleStyle(.switch)
                             .onChange(of: model.recursiveScan) { _ in
@@ -116,590 +103,180 @@ struct ScanView: View {
                             } label: {
                                 Label("Update Definitions", systemImage: "arrow.triangle.2.circlepath")
                             }
-                            .disabled(!model.definitionReadiness.canUpdateDefinitions || model.workState.isBusy)
+                            .disabled(!model.definitionReadiness.canUpdateDefinitions || isBusy)
 
                             Spacer()
+
+                            if let reason = model.startScanBlockedReason, model.liveScan == nil {
+                                Text(reason)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
 
                             Button {
                                 model.startScan()
                             } label: {
-                                Label("Start Scan", systemImage: "play.fill")
+                                Label("Scan \(model.scanTarget?.lastPathComponent ?? "Target")", systemImage: "magnifyingglass")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                             .disabled(!model.canStartScan)
-
-                            Button {
-                                model.cancelScan()
-                            } label: {
-                                Label("Cancel", systemImage: "stop.fill")
-                            }
-                            .controlSize(.large)
-                            .disabled(model.workState != .scanning)
+                            .keyboardShortcut("r", modifiers: [.command])
                         }
                     }
+                    // Settings for a running scan cannot change mid-way.
+                    .disabled(isBusy)
                     .padding(.vertical, 4)
                 } label: {
                     FieldLabel(
-                        "Scan Options",
-                        helpTitle: "Scan Options",
-                        helpMessage: "Mode chooses the scanner. Direct ClamAV offers depth profiles, daemon mode offers processing strategies, and YARA uses validated custom rules."
+                        "Custom Scan",
+                        helpTitle: "Custom Scan",
+                        helpMessage: "Choose a file or folder and how to scan it. Schedules and Folder Watch also use this target."
                     )
                 }
 
-                if model.selectedBackend != .yara {
+                definitionsRow
+
+                if let report = model.latestReport, model.liveScan == nil {
                     GroupBox {
-                        HStack(spacing: 12) {
-                            Image(systemName: model.definitionReadiness.canScanWithClamAV ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                                .font(.title3)
-                                .foregroundStyle(model.definitionReadiness.canScanWithClamAV ? .green : .orange)
-                                .frame(width: 28)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(model.definitionReadiness.statusMessage)
-                                        .font(.headline)
-                                    HelpButton(
-                                        title: "Definitions",
-                                        message: "Definitions are ClamAV's malware signature database. Update them regularly so scans can recognize current threats."
-                                    )
-                                }
-                                Text(definitionDetail)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .textSelection(.enabled)
-                            }
-
-                            Spacer(minLength: 12)
-                        }
-                        .padding(.vertical, 4)
-                    } label: {
-                        FieldLabel(
-                            "Definitions",
-                            helpTitle: "Definitions",
-                            helpMessage: "Definitions are ClamAV's malware signature database. If this section says ready, ClamAV has databases available for scanning."
-                        )
-                    }
-                }
-
-                if let liveScan = model.liveScan {
-                    LiveScanView(liveScan: liveScan)
-                }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let report = model.latestReport {
-                            ScanResultSummary(report: report)
+                        VStack(alignment: .leading, spacing: 12) {
+                            ScanResultHeader(report: report, friendly: false)
                             Divider()
                             FindingsList(
                                 findings: report.malwareFindings,
+                                outcome: report.outcome,
                                 quarantinedPaths: model.quarantinedOriginalPaths,
                                 quarantineAction: model.quarantine,
                                 ignoreAction: model.ignoreFinding,
-                                reviewAgainAction: model.reviewFindingAgain
+                                reviewAgainAction: model.reviewFindingAgain,
+                                quarantineAllAction: model.quarantineAll
                             )
-                            if !report.coverageFindings.isEmpty {
-                                Divider()
-                                Text("Coverage Alerts")
-                                    .font(.headline)
-                                CoverageAlertsList(findings: report.coverageFindings)
-                            }
-                        } else {
-                            EmptyStateView(
-                                systemImage: "doc.text.magnifyingglass",
-                                title: "No Scan Results",
-                                detail: "Results will appear after the first scan."
-                            )
-                            .frame(maxWidth: .infinity, minHeight: 170)
+                            CoverageSummaryView(report: report, friendly: false)
                         }
+                    } label: {
+                        FieldLabel(
+                            "Latest Result",
+                            helpTitle: "Scan Results",
+                            helpMessage: "Quarantine moves a file somewhere safe where it can't run. Ignore acknowledges only this saved result and leaves the file in place; future scans can still detect it."
+                        )
                     }
-                } label: {
-                    FieldLabel(
-                        "Results",
-                        helpTitle: "Scan Results",
-                        helpMessage: "Findings are items ClamAV reported as suspicious or malicious. Quarantine moves a file into protected storage; Ignore acknowledges only this saved result and leaves the file in place."
-                    )
                 }
             }
             .padding(24)
             .frame(maxWidth: 980, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .onChange(of: model.liveScan != nil) { isScanning in
+            // Bring the progress card into view when a scan starts.
+            if isScanning {
+                withAnimation { proxy.scrollTo("top", anchor: .top) }
+            }
+        }
         }
         .navigationTitle("Scan")
     }
 
-    private var targetSymbol: String {
-        guard let target = model.scanTarget else { return "folder" }
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            return "folder"
-        }
-        return "doc"
-    }
-
-    private var definitionDetail: String {
-        if !model.definitionReadiness.signatureFiles.isEmpty {
-            return "\(model.definitionLastUpdatedText) - \(model.definitionReadiness.signatureFiles.joined(separator: ", "))"
-        }
-
-        return model.definitionReadiness.databaseDirectory?.path ?? "No database directory"
-    }
-}
-
-private struct ScanProfileDetail: View {
-    var profile: ScanProfile
-    var backend: ScanBackend
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
+    private var targetRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: model.scanTarget?.hasDirectoryPath == false ? "doc" : "folder")
+                .font(.title2)
                 .foregroundStyle(.secondary)
-                .frame(width: 22)
+                .frame(width: 28)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(profile.plainLanguageSummary(for: backend))
-                    .font(.subheadline.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(profile.userCaution(for: backend))
-                    .font(.caption)
+                Text(model.scanTarget?.lastPathComponent ?? "No target selected")
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(model.scanTarget?.path ?? "Choose a file or folder to scan.")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var icon: String {
-        switch profile {
-        case .balanced:
-            return "gauge.medium"
-        case .deep:
-            return "magnifyingglass.circle"
-        case .archives:
-            return "archivebox"
-        case .multiscan:
-            return "square.stack.3d.up"
-        }
-    }
-}
-
-private struct DaemonReadinessView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(color)
-                    .frame(width: 22)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HelpButton(
-                            title: "ClamAV Daemon",
-                            message: "Daemon mode keeps ClamAV running in the background. It can be quicker for repeat scans, but it needs a working clamd configuration first."
-                        )
-                    }
-
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-
-                    if let limits = model.daemonReadiness.scanLimits {
-                        Text("Active daemon limits: \(limits.summary)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Spacer(minLength: 12)
-
-                if model.workState == .configuring {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-            }
-
-            if !model.daemonReadiness.canScan {
-                HStack(spacing: 8) {
-                    if model.daemonSetupServiceManagers.isEmpty {
-                        Text("Service: manual")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("Service", selection: Binding(
-                            get: { model.selectedDaemonServicePackageManager ?? model.daemonSetupServiceManagers.first?.kind },
-                            set: { model.selectedDaemonServicePackageManager = $0 }
-                        )) {
-                            ForEach(model.daemonSetupServiceManagers) { manager in
-                                Text(manager.kind.displayName).tag(Optional(manager.kind))
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 150)
-                    }
-
-                    Button {
-                        model.setupDaemon()
-                    } label: {
-                        Label(model.daemonSetupButtonTitle, systemImage: "wrench.and.screwdriver")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(!model.canRunDaemonSetup)
-
-                    Button {
-                        model.useClamAVMode()
-                    } label: {
-                        Label("Use ClamAV", systemImage: "checkmark.shield")
-                    }
-                    .controlSize(.small)
-
-                    Spacer(minLength: 8)
-
-                    Button {
-                        model.chooseClamdConfiguration()
-                    } label: {
-                        Image(systemName: "doc.badge.gearshape")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Choose clamd.conf")
-                    .disabled(model.workState.isBusy)
-
-                    Button {
-                        model.refreshInstallation()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Refresh daemon status")
-                    .disabled(model.workState.isBusy)
-                }
-
-                if !setupDetail.isEmpty {
-                    Text(setupDetail)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var title: String {
-        model.daemonReadiness.canScan ? "Daemon ready" : model.daemonReadiness.statusMessage
-    }
-
-    private var detail: String {
-        if let configurationPath = model.daemonReadiness.configurationPath {
-            return configurationPath.path
-        }
-
-        if let sampleConfigurationPath = model.daemonReadiness.sampleConfigurationPath {
-            return "Sample: \(sampleConfigurationPath.path)"
-        }
-
-        return "Use ClamAV mode until clamd is configured and running."
-    }
-
-    private var setupDetail: String {
-        model.daemonSetupTranscript
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .suffix(2)
-            .joined(separator: "\n")
-    }
-
-    private var icon: String {
-        if model.daemonReadiness.canScan {
-            return "checkmark.seal.fill"
-        }
-
-        switch model.daemonReadiness.configurationState {
-        case .unavailable:
-            return "xmark.octagon.fill"
-        case .missing, .sampleOnly, .exampleTemplate:
-            return "exclamationmark.triangle.fill"
-        case .ready:
-            return "server.rack"
-        }
-    }
-
-    private var color: Color {
-        if model.daemonReadiness.canScan {
-            return .green
-        }
-
-        return model.daemonReadiness.configurationState == .unavailable ? .red : .orange
-    }
-}
-
-private struct YaraReadinessView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: model.yaraRulesAreConfigured ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(model.yaraRulesAreConfigured ? .green : .orange)
-                .frame(width: 22)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.yaraRulesAreConfigured
-                    ? "\(model.yaraRuleFileCount) rule file(s) ready"
-                    : "Choose trusted YARA rules")
-                    .font(.subheadline.weight(.medium))
-                Text(model.yaraRulesPath.isEmpty
-                    ? "YARA scans cannot start until a .yar/.yara file or a folder containing rules is selected."
-                    : model.yaraRulesPath)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
                     .truncationMode(.middle)
-                    .textSelection(.enabled)
             }
 
             Spacer(minLength: 12)
 
             Button {
-                model.chooseYaraRulesDirectory()
+                model.chooseScanTarget()
             } label: {
-                Label("Choose Rules", systemImage: "doc.badge.plus")
+                Label("Choose…", systemImage: "folder.badge.plus")
             }
-            .controlSize(.small)
-            .disabled(model.workState.isBusy)
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
-}
 
-private struct BackendDetailView: View {
-    var backend: ScanBackend
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
+    private var definitionsRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: model.definitionReadiness.canScanWithClamAV ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(model.definitionReadiness.canScanWithClamAV ? .green : .orange)
                 .frame(width: 22)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(backend.shortDescription)
-                        .font(.subheadline.weight(.medium))
-                    HelpButton(
-                        title: backend.displayName,
-                        message: backend.plainLanguageDetail
-                    )
-                    Text(backend.commandName)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.tertiary, in: Capsule())
-                }
-
-                Text(backend.description)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.definitionReadiness.statusMessage)
+                    .font(.subheadline.weight(.semibold))
+                Text(model.definitionReadiness.signatureFiles.isEmpty
+                     ? (model.definitionReadiness.databaseDirectory?.path ?? "No database directory")
+                     : "\(model.definitionLastUpdatedText) · \(model.definitionReadiness.signatureFiles.joined(separator: ", "))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
             }
-
-            Spacer(minLength: 0)
+            Spacer()
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var icon: String {
-        switch backend {
-        case .clamscan:
-            return "checkmark.shield"
-        case .clamdscan:
-            return "server.rack"
-        case .yara:
-            return "doc.badge.gearshape"
-        }
+        .panelBackground(padding: 12)
     }
 }
 
-private struct LiveScanView: View {
-    var liveScan: LiveScanState
+/// Shows whether the fast engine is loaded and how long it stays loaded.
+struct EngineStatusRow: View {
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    progressView
-                    Text(liveScan.isCancelling ? "Cancelling..." : "Scanning \(liveScan.target.lastPathComponent)")
-                        .font(.headline)
-                    Spacer()
-                    Text(liveScan.backend.displayName)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 18) {
-                    ResultStat(title: "Seen", value: "\(liveScan.scannedFileCount)")
-                    if let estimatedFileCount = liveScan.estimatedFileCount {
-                        ResultStat(title: "Queued", value: "\(estimatedFileCount)")
-                    }
-                    ResultStat(title: "Alerts", value: "\(liveScan.findings.count)")
-                    ResultStat(title: "Elapsed", value: liveScan.elapsedSeconds.formatted(.number.precision(.fractionLength(1))) + "s")
-                    Spacer(minLength: 0)
-                }
-
-                if let statusText {
-                    Text(statusText)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-
-                if !liveScan.transcriptLines.isEmpty {
-                    Text(liveScan.transcriptLines.suffix(5).joined(separator: "\n"))
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .lineLimit(5)
-                        .textSelection(.enabled)
-                }
-            }
-            .padding(.vertical, 4)
-        } label: {
-            FieldLabel(
-                "Live Progress",
-                helpTitle: "Live Progress",
-                helpMessage: "Seen is how many files have reported back. Queued is the app's estimate before the scan starts. Daemon mode may report less detail than normal ClamAV."
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var progressView: some View {
-        if let progressFraction {
-            ProgressView(value: progressFraction)
-                .frame(width: 42)
-        } else {
-            ProgressView()
-        }
-    }
-
-    private var progressFraction: Double? {
-        guard let estimatedFileCount = liveScan.estimatedFileCount, estimatedFileCount > 0 else {
-            return nil
-        }
-
-        return min(Double(liveScan.scannedFileCount) / Double(estimatedFileCount), 1)
-    }
-
-    private var statusText: String? {
-        liveScan.currentFile ?? liveScan.statusMessage
-    }
-}
-
-private struct ScanResultSummary: View {
-    var report: ScanReport
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: report.outcome.systemImage)
-                    .foregroundStyle(outcomeColor)
-                Text(report.outcome.displayName)
-                    .font(.headline)
-                if report.transcriptWasTruncated == true {
-                    Text("Diagnostics shortened")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-
-            if report.outcome == .incomplete {
-                Text("\(report.summary.totalErrors ?? 0) error(s) and \(report.coverageFindings.count) scan-limit or encryption alert(s) were reported. No threats found does not clear those items.")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                if (report.summary.totalErrors ?? 0) > 0 {
-                    Text(report.diagnosticMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            } else if report.outcome == .failed {
-                Text(report.diagnosticMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack(alignment: .top, spacing: 20) {
-                ResultStat(title: "Files", value: report.summary.scannedFiles.map(String.init) ?? "-")
-                ResultStat(title: "Findings", value: String(report.malwareFindings.count))
-                ResultStat(title: "Coverage", value: String(report.coverageFindings.count))
-                ResultStat(title: "Errors", value: String(report.summary.totalErrors ?? 0))
-                ResultStat(title: "Data", value: report.summary.dataScanned ?? "-")
-                ResultStat(title: "Time", value: elapsed)
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var outcomeColor: Color {
-        switch report.outcome {
-        case .noThreatsFound:
-            return .green
-        case .threatsFound, .incomplete:
-            return .orange
-        case .failed:
-            return .red
-        }
-    }
-
-    private var elapsed: String {
-        if let seconds = report.summary.elapsedSeconds {
-            return seconds.formatted(.number.precision(.fractionLength(2))) + "s"
-        }
-
-        return report.endedAt.timeIntervalSince(report.startedAt).formatted(.number.precision(.fractionLength(2))) + "s"
-    }
-}
-
-private struct ResultStat: View {
-    var title: String
-    var value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
+        HStack(spacing: 10) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(value)
-                .font(.headline.monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            Spacer()
+            if model.installation.daemon == nil {
+                Text("clamd not found · using ClamAV")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else {
+                Picker("Keep loaded", selection: Binding(
+                    get: { model.engineKeepAlive },
+                    set: { model.setEngineKeepAlive($0) }
+                )) {
+                    ForEach(EngineKeepAlive.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .help("The engine holds about 1 GB of signatures in memory while loaded.")
+            }
         }
-        .frame(minWidth: 84, alignment: .leading)
+    }
+
+    private var text: String {
+        switch model.engineState {
+        case .stopped: return "Engine not loaded. The first scan loads signatures, which takes a few seconds."
+        case .starting: return "Loading signatures…"
+        case .ready: return "Engine loaded. Scans start instantly."
+        case .failed(let message): return "Engine problem: \(message)"
+        }
+    }
+
+    private var color: Color {
+        switch model.engineState {
+        case .stopped: return .secondary
+        case .starting: return .yellow
+        case .ready: return .green
+        case .failed: return .red
+        }
     }
 }

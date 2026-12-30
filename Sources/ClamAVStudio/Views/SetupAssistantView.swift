@@ -1,36 +1,5 @@
 import SwiftUI
 
-struct SetupAssistantView: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                SetupAssistantPanel(compact: false)
-
-                if !model.setupTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    GroupBox {
-                        Text(model.setupTranscript)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                    } label: {
-                        FieldLabel(
-                            "Setup Output",
-                            helpTitle: "Setup Output",
-                            helpMessage: "This is the technical log from the last setup action. It is here for troubleshooting if something does not complete."
-                        )
-                    }
-                }
-            }
-            .padding(24)
-            .frame(maxWidth: 980, alignment: .leading)
-        }
-        .navigationTitle("Setup")
-    }
-}
-
 struct SetupAssistantPanel: View {
     @EnvironmentObject private var model: AppModel
     var compact: Bool

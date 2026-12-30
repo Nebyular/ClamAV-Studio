@@ -12,9 +12,28 @@ struct AppStorageStore {
     }
 
     func quarantineDirectory() throws -> URL {
-        try secureDirectory(
+        var directory = try secureDirectory(
             supportDirectory().appendingPathComponent("Quarantine", isDirectory: true)
         )
+        // Keep quarantined malware out of Time Machine and Spotlight.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? directory.setResourceValues(values)
+        let marker = directory.appendingPathComponent(".metadata_never_index")
+        if !fileManager.fileExists(atPath: marker.path) {
+            fileManager.createFile(atPath: marker.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        return directory
+    }
+
+    func engineDirectory() throws -> URL {
+        try secureDirectory(
+            supportDirectory().appendingPathComponent("Engine", isDirectory: true)
+        )
+    }
+
+    func deleteReport(id: UUID) throws {
+        try ScanReportStore(directory: reportsDirectory()).remove(id: id)
     }
 
     func freshclamDirectory() throws -> URL {
@@ -87,7 +106,17 @@ struct AppStorageStore {
     }
 
     func loadSchedules() throws -> [ScanSchedule] {
-        try load([ScanSchedule].self, from: schedulesURL()) ?? []
+        let url = try schedulesURL()
+        do {
+            return try load([ScanSchedule].self, from: url) ?? []
+        } catch {
+            // Never let a later save overwrite schedules this version could not
+            // read: keep the original beside it for recovery.
+            let backup = url.deletingPathExtension()
+                .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
+            try? fileManager.copyItem(at: url, to: backup)
+            throw error
+        }
     }
 
     func saveSchedules(_ schedules: [ScanSchedule]) throws {

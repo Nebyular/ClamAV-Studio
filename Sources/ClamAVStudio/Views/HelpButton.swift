@@ -15,6 +15,7 @@ struct HelpButton: View {
         .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
         .help(title)
+        .accessibilityLabel("About \(title)")
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title)

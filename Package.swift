@@ -14,7 +14,8 @@ let package = Package(
         .executable(name: "ClamAVCoreChecks", targets: ["ClamAVCoreChecks"])
     ],
     targets: [
-        .target(name: "ClamAVCore"),
+        .target(name: "CClamdSocket"),
+        .target(name: "ClamAVCore", dependencies: ["CClamdSocket"]),
         .executableTarget(
             name: "ClamAVStudio",
             dependencies: ["ClamAVCore"]

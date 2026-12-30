@@ -2,7 +2,36 @@
 
 Notable changes to ClamAV Studio are recorded here.
 
-## Unreleased
+## Unreleased (0.3.0)
+
+### Added
+
+- Simple and Advanced interfaces, chosen at first run and switchable from View › Show Advanced Interface (⌥⌘A) or Settings.
+- Fast Engine: an app-managed clamd that keeps signatures loaded and scans with every core (about 5× faster than one-off clamscan in testing, and near-instant rescans). Files are passed to clamd by descriptor, so privacy permissions stay with the app. A watchdog stops the engine if the app quits or crashes.
+- Quick Scan, Full Scan and Scan Folder… presets, Scan Downloads, recent targets, multi-select, drag and drop onto the window and Dock, and a Finder Services action.
+- macOS-aware scanning: skips the signed system volume, other drives, Time Machine data and cloud-only placeholders; reports unreadable items with reasons and separates macOS-private data from folders the user can grant.
+- Determinate progress with time remaining, a toolbar Scan button that becomes Stop, and progress in the menu bar.
+- Downloads guard, Folder Watch that scans only changed files, and a prompt to scan connected drives.
+- Daily and weekly schedules (including Quick and Full Scan schedules), editable schedules, and background agents that are refreshed when settings change.
+- Exclusions editor, engine keep-alive setting, cloud-file and media-library options, pause on low battery or Low Power Mode.
+- Quarantine All, Restore to original location, cached integrity checks, History search, filters and per-report delete.
+
+### Changed
+
+- A scan that ran to the end but could not read some items is reported as incomplete, never failed; result text is built from counts instead of raw scanner output.
+- Detections are only accepted for absolute paths, so crafted file names cannot inject fake results.
+- Scan Started notifications are off by default.
+- Settings opens with SettingsLink/openSettings on macOS 14 and later.
+- Restored files are marked as downloaded so Gatekeeper checks them again; the quarantine folder is excluded from Time Machine and Spotlight; symlinks are never quarantined.
+
+### Fixed
+
+- Errors in other actions no longer orphan a running scan, and environment refreshes no longer reset the state of a running scan.
+- Stop now escalates to SIGKILL if a tool ignores SIGTERM, and stopped scans are saved.
+- Quarantine integrity is no longer recomputed on every redraw.
+- launchctl output can no longer deadlock the app; LaunchAgent status is read off the main thread.
+- `Scripts/build-app.sh` works with macOS's bash 3.2; signing no longer uses `--deep`; notarization never takes a password on the command line.
+- Schedules saved by newer development builds load instead of disappearing, and an unreadable schedules file is kept rather than overwritten.
 
 ## 0.2.0 - 2026-07-25
 

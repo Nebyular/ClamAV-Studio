@@ -27,22 +27,13 @@ public struct ClamAVService {
         let yara = executableOverride(yaraOverride) ?? firstExecutable(named: "yara")
         let database = existingDirectory(databaseOverride) ?? firstDirectory(in: Self.databaseSearchPaths)
 
-        var detectedVersionDescription: String?
-        if let scanner {
-            detectedVersionDescription = try? await versionDescription(for: scanner)
-        }
-
-        var detectedDaemonVersionDescription: String?
-        if let daemonScanner {
-            detectedDaemonVersionDescription = try? await versionDescription(for: daemonScanner)
-        } else if let daemon {
-            detectedDaemonVersionDescription = try? await versionDescription(for: daemon)
-        }
-
-        var detectedYaraVersionDescription: String?
-        if let yara {
-            detectedYaraVersionDescription = try? await versionDescription(for: yara)
-        }
+        // The probes are independent, so run them side by side.
+        async let scannerVersion = optionalVersion(for: scanner)
+        async let daemonVersion = optionalVersion(for: daemonScanner ?? daemon)
+        async let yaraVersion = optionalVersion(for: yara)
+        let detectedVersionDescription = await scannerVersion
+        let detectedDaemonVersionDescription = await daemonVersion
+        let detectedYaraVersionDescription = await yaraVersion
 
         return ClamAVInstallation(
             scanner: scanner,
@@ -684,9 +675,13 @@ public struct ClamAVService {
             .compactMap { parseYaraFinding(from: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
+    private func optionalVersion(for executable: URL?) async -> String? {
+        guard let executable else { return nil }
+        return try? await versionDescription(for: executable)
+    }
+
     public func versionDescription(for executable: URL) async throws -> String? {
-        let arguments = executable.lastPathComponent == "brew" ? ["--version"] : ["--version"]
-        let result = try await runner.run(executable: executable, arguments: arguments)
+        let result = try await runner.run(executable: executable, arguments: ["--version"])
         return result.transcript
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -975,7 +970,9 @@ public extension ClamAVService {
         let filePath = String(withoutSuffix[..<separator.lowerBound])
         let signature = String(withoutSuffix[separator.upperBound...])
 
-        guard !filePath.isEmpty, !signature.isEmpty else { return nil }
+        // ClamAV Studio always passes absolute paths, so a detection for a
+        // relative path is text injected by a crafted file name, not a result.
+        guard filePath.hasPrefix("/"), !signature.isEmpty, !signature.contains("/") else { return nil }
 
         return ThreatFinding(filePath: filePath, signature: signature, rawLine: line)
     }
@@ -1024,7 +1021,7 @@ public extension ClamAVService {
     }
 }
 
-private extension ClamAVService {
+extension ClamAVService {
     static func splitSummaryLine(_ line: String) -> (String, String)? {
         guard let separator = line.range(of: ":") else { return nil }
         let key = String(line[..<separator.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1143,14 +1140,14 @@ private extension Array where Element: Hashable {
     }
 }
 
-private extension Array {
+extension Array {
     func uniqued<Key: Hashable>(by keyPath: KeyPath<Element, Key>) -> [Element] {
         var seen = Set<Key>()
         return filter { seen.insert($0[keyPath: keyPath]).inserted }
     }
 }
 
-private extension ScanSummary {
+extension ScanSummary {
     func merging(_ other: ScanSummary) -> ScanSummary {
         ScanSummary(
             knownViruses: other.knownViruses ?? knownViruses,

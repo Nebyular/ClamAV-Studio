@@ -6,8 +6,11 @@ PRODUCT_NAME="ClamAVStudio"
 CLI_NAME="ClamAVStudioCLI"
 APP_NAME="ClamAV Studio"
 BUNDLE_IDENTIFIER="${BUNDLE_IDENTIFIER:-io.github.nebyular.clamavstudio}"
-MARKETING_VERSION="${MARKETING_VERSION:-0.2.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-2}"
+# VERSION is the single source of truth for the marketing version.
+MARKETING_VERSION="${MARKETING_VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")}"
+BUILD_NUMBER="${BUILD_NUMBER:-3}"
+# Release DMGs are Apple silicon only; the in-app updater looks for an arm64 asset.
+ARCH="${ARCH:-arm64}"
 CONFIGURATION="${CONFIGURATION:-release}"
 DEFAULT_GITHUB_REPOSITORY="${DEFAULT_GITHUB_REPOSITORY:-nebyular/ClamAV-Studio}"
 GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
@@ -62,7 +65,11 @@ xml_escape() {
 
 APP_RELEASES_URL_PLIST="$(xml_escape "$APP_RELEASES_URL")"
 APP_LATEST_RELEASE_API_URL_PLIST="$(xml_escape "$APP_LATEST_RELEASE_API_URL")"
+BUNDLE_IDENTIFIER_PLIST="$(xml_escape "$BUNDLE_IDENTIFIER")"
+MARKETING_VERSION_PLIST="$(xml_escape "$MARKETING_VERSION")"
+BUILD_NUMBER_PLIST="$(xml_escape "$BUILD_NUMBER")"
 
+BUILD_FLAGS+=(--arch "$ARCH")
 if [[ "${SWIFTPM_DISABLE_SANDBOX:-0}" == "1" ]]; then
   BUILD_FLAGS+=(--disable-sandbox)
 fi
@@ -73,8 +80,10 @@ if [[ ! -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   bash "$ROOT_DIR/Scripts/generate-app-icon.sh"
 fi
 
-swift build -c "$CONFIGURATION" "${BUILD_FLAGS[@]}"
-BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path "${BUILD_FLAGS[@]}")"
+# The ${array[@]+...} form keeps macOS's bash 3.2 happy under `set -u`
+# when the array is empty.
+swift build -c "$CONFIGURATION" ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
+BIN_DIR="$(swift build -c "$CONFIGURATION" --show-bin-path ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"})"
 
 APP_DIR="$ROOT_DIR/.build/app/$APP_NAME.app"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -103,7 +112,23 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundleGetInfoString</key>
   <string>ClamAV Studio GUI Developed by Jack Ford Copyright 2026</string>
   <key>CFBundleIdentifier</key>
-  <string>$BUNDLE_IDENTIFIER</string>
+  <string>$BUNDLE_IDENTIFIER_PLIST</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Files and Folders to Scan</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.item</string>
+        <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleDisplayName</key>
@@ -115,9 +140,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>$MARKETING_VERSION</string>
+  <string>$MARKETING_VERSION_PLIST</string>
   <key>CFBundleVersion</key>
-  <string>$BUILD_NUMBER</string>
+  <string>$BUILD_NUMBER_PLIST</string>
   <key>CSLatestReleaseAPIURL</key>
   <string>$APP_LATEST_RELEASE_API_URL_PLIST</string>
   <key>CSReleaseURL</key>
@@ -132,6 +157,26 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key>
+        <string>Scan with ClamAV Studio</string>
+      </dict>
+      <key>NSMessage</key>
+      <string>scanFiles</string>
+      <key>NSPortName</key>
+      <string>$APP_NAME</string>
+      <key>NSRequiredContext</key>
+      <dict/>
+      <key>NSSendFileTypes</key>
+      <array>
+        <string>public.item</string>
+      </array>
+    </dict>
+  </array>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
   <key>NSSupportsSuddenTermination</key>

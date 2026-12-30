@@ -1,8 +1,63 @@
 import AppKit
 import SwiftUI
 
+/// Receives files from the Dock icon, Finder's "Open With" and the Services
+/// menu, and stops the private scanning engine when the app quits.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+    private var pendingURLs: [URL] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        guard !files.isEmpty else { return }
+        deliver(files, source: "Dock")
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            model?.shutdown()
+        }
+    }
+
+    /// Services menu: "Scan with ClamAV Studio" (declared in Info.plist as NSServices).
+    @objc func scanFiles(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !urls.isEmpty else {
+            error.pointee = "No files were selected." as NSString
+            return
+        }
+        deliver(urls, source: "Finder")
+    }
+
+    func attach(_ model: AppModel) {
+        self.model = model
+        if !pendingURLs.isEmpty {
+            let urls = pendingURLs
+            pendingURLs = []
+            deliver(urls, source: "Dock")
+        }
+    }
+
+    private func deliver(_ urls: [URL], source: String) {
+        MainActor.assumeIsolated {
+            guard let model else {
+                pendingURLs.append(contentsOf: urls)
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            model.scanItems(urls, source: source)
+        }
+    }
+}
+
 @main
 struct ClamAVStudioApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
     private let scheduledNotification: ScheduledNotificationPayload?
 
@@ -31,7 +86,8 @@ struct ClamAVStudioApp: App {
         Window("ClamAV Studio", id: "main") {
             RootView()
                 .environmentObject(model)
-                .frame(minWidth: 860, minHeight: 620)
+                .frame(minWidth: 760, minHeight: 560)
+                .onAppear { appDelegate.attach(model) }
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 920, height: 700)
@@ -50,32 +106,17 @@ struct ClamAVStudioApp: App {
                 .disabled(model.appUpdateReleaseURLToOpen == nil)
             }
 
+            CommandGroup(after: .sidebar) {
+                Toggle("Show Advanced Interface", isOn: Binding(
+                    get: { model.interfaceMode == .advanced },
+                    set: { model.setInterfaceMode($0 ? .advanced : .simple) }
+                ))
+                .keyboardShortcut("a", modifiers: [.command, .option])
+            }
+
             CommandMenu("Scan") {
-                Button("Choose Scan Target...") {
-                    model.chooseScanTarget()
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(model.workState.isBusy)
-
-                Button("Start Scan") {
-                    model.startScan()
-                }
-                .keyboardShortcut("r", modifiers: [.command])
-                .disabled(!model.canStartScan)
-
-                Button("Cancel Scan") {
-                    model.cancelScan()
-                }
-                .keyboardShortcut(".", modifiers: [.command])
-                .disabled(model.workState != .scanning)
-
-                Divider()
-
-                Button("Refresh ClamAV Status") {
-                    model.refreshInstallation()
-                }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.workState.isBusy)
+                ScanMenuCommands()
+                    .environmentObject(model)
             }
         }
 
@@ -85,6 +126,7 @@ struct ClamAVStudioApp: App {
         } label: {
             MenuBarStatusIcon(
                 showsDefinitionAlert: model.menuBarNeedsDefinitionAttention,
+                isScanning: model.liveScan != nil,
                 accessibilityText: model.menuBarAccessibilityLabel
             )
         }
@@ -92,12 +134,77 @@ struct ClamAVStudioApp: App {
         Settings {
             SettingsContainerView()
                 .environmentObject(model)
+                .installsSettingsOpener()
         }
+    }
+}
+
+private struct ScanMenuCommands: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Button("Quick Scan") { model.startQuickScan() }
+            .keyboardShortcut("1", modifiers: [.command])
+            .disabled(!model.canStartQuickScan)
+        Button("Full Scan") { model.startFullScan() }
+            .keyboardShortcut("2", modifiers: [.command])
+            .disabled(!model.canStartQuickScan)
+        Button("Scan Downloads") { model.scanDownloadsFolder() }
+            .keyboardShortcut("3", modifiers: [.command])
+            .disabled(!model.canStartQuickScan)
+        Button("Scan Folder…") { model.chooseAndScanItems() }
+            .keyboardShortcut("o", modifiers: [.command])
+            .disabled(!model.canStartQuickScan)
+
+        Menu("Recent Targets") {
+            ForEach(model.recentTargets, id: \.path) { url in
+                Button(url.lastPathComponent) { model.scanItems([url], source: "Manual") }
+            }
+            if !model.recentTargets.isEmpty {
+                Divider()
+                Button("Clear Menu") {
+                    model.recentTargets = []
+                    model.saveSettings()
+                }
+            }
+        }
+        .disabled(model.recentTargets.isEmpty || !model.canStartQuickScan)
+
+        Divider()
+
+        if model.interfaceMode == .advanced {
+            Button("Choose Scan Target...") {
+                model.chooseScanTarget()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .disabled(model.workState.isBusy)
+
+            Button("Scan Selected Target") {
+                model.startScan()
+            }
+            .keyboardShortcut("r", modifiers: [.command])
+            .disabled(!model.canStartScan)
+        }
+
+        Button("Stop Scan") {
+            model.cancelScan()
+        }
+        .keyboardShortcut(".", modifiers: [.command])
+        .disabled(model.workState != .scanning)
+
+        Divider()
+
+        Button("Refresh ClamAV Status") {
+            model.refreshInstallation()
+        }
+        .keyboardShortcut("r", modifiers: [.command, .shift])
+        .disabled(model.workState.isBusy)
     }
 }
 
 private struct MenuBarStatusIcon: View {
     let showsDefinitionAlert: Bool
+    let isScanning: Bool
     let accessibilityText: String
 
     private static let attentionImage: NSImage = {
@@ -132,7 +239,12 @@ private struct MenuBarStatusIcon: View {
 
     @ViewBuilder
     var body: some View {
-        if showsDefinitionAlert {
+        if isScanning {
+            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 20, height: 16)
+                .accessibilityLabel("ClamAV Studio is scanning")
+        } else if showsDefinitionAlert {
             Image(nsImage: Self.attentionImage)
                 .renderingMode(.original)
                 .accessibilityLabel(accessibilityText)
@@ -155,20 +267,30 @@ private struct MenuBarContent: View {
             NSApp.activate(ignoringOtherApps: true)
         }
 
-        Button("Choose Scan Target...") {
-            model.chooseScanTarget()
-        }
-        .disabled(model.workState.isBusy)
+        Divider()
 
-        Button("Start Scan") {
-            model.startScan()
+        if let liveScan = model.liveScan {
+            Text("Scanning \(liveScan.title)")
+            Text(liveScan.fractionComplete.map { "\(Int($0 * 100))% · \(liveScan.progressText)" } ?? liveScan.progressText)
+            Button("Stop Scan") {
+                model.cancelScan()
+            }
+        } else {
+            Button("Quick Scan") { model.startQuickScan() }
+                .disabled(!model.canStartQuickScan)
+            Button("Scan Downloads") { model.scanDownloadsFolder() }
+                .disabled(!model.canStartQuickScan)
+            Button("Scan Folder…") {
+                NSApp.activate(ignoringOtherApps: true)
+                model.chooseAndScanItems()
+            }
+            .disabled(!model.canStartQuickScan)
+            Button("Full Scan") { model.startFullScan() }
+                .disabled(!model.canStartQuickScan)
+            if let report = model.latestReport {
+                Text("Last scan: \(report.outcome.displayName.lowercased()), \(report.endedAt.formatted(.relative(presentation: .named)))")
+            }
         }
-        .disabled(!model.canStartScan)
-
-        Button("Cancel Scan") {
-            model.cancelScan()
-        }
-        .disabled(model.workState != .scanning)
 
         Divider()
 
@@ -186,14 +308,25 @@ private struct MenuBarContent: View {
         }
         .disabled(!model.canCheckForAppUpdates)
 
-        Divider()
-
-        Button("Settings...") {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-        }
+        SettingsMenuButton()
 
         Button("Quit ClamAV Studio") {
             NSApp.terminate(nil)
+        }
+    }
+}
+
+/// SettingsLink is the only reliable way to open Settings on macOS 14+.
+private struct SettingsMenuButton: View {
+    var body: some View {
+        if #available(macOS 14.0, *) {
+            SettingsLink {
+                Text("Settings…")
+            }
+        } else {
+            Button("Settings…") {
+                SettingsOpener.open()
+            }
         }
     }
 }

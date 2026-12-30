@@ -7,12 +7,20 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                StatusHeader()
+                if let liveScan = model.liveScan {
+                    ScanProgressCard(liveScan: liveScan)
+                } else {
+                    StatusHeader()
+                }
 
-                SetupAssistantPanel(compact: true)
+                ScanPresetButtons()
+
+                if model.setupNeedsAttention {
+                    SetupAssistantPanel(compact: true)
+                }
 
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
+                    columns: [GridItem(.adaptive(minimum: 150), spacing: 14)],
                     spacing: 14
                 ) {
                     MetricView(
@@ -37,19 +45,19 @@ struct OverviewView: View {
                     )
 
                     MetricView(
-                        title: "Needs Attention",
-                        value: model.itemsNeedingAttention == 0 ? "Nothing" : "\(model.itemsNeedingAttention) item(s)",
-                        detail: model.quarantineItems.isEmpty ? "No quarantine actions waiting" : "\(model.quarantineItems.count) quarantined item(s)",
-                        systemImage: model.itemsNeedingAttention == 0 ? "checkmark.circle" : "exclamationmark.circle"
+                        title: "Quarantine",
+                        value: model.quarantineItems.isEmpty ? "Empty" : "\(model.quarantineItems.count) item(s)",
+                        detail: model.quarantineItems.isEmpty ? "Nothing waiting" : "Kept where they can't run",
+                        systemImage: "shippingbox"
                     )
                 }
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
                         StatusRow(
-                            title: "Scan mode",
-                            value: "\(model.effectiveBackend.displayName) - \(model.effectiveBackend.plainLanguageDetail)",
-                            systemImage: model.effectiveBackend == .clamdscan ? "server.rack" : "checkmark.shield"
+                            title: "Scan engine",
+                            value: "\(model.resolvedBackend(model.effectiveBackend).displayName) · \(model.resolvedBackend(model.effectiveBackend).plainLanguageDetail)",
+                            systemImage: model.resolvedBackend(model.effectiveBackend).systemImage
                         )
                         StatusRow(
                             title: "Definitions",
@@ -71,6 +79,11 @@ struct OverviewView: View {
                             value: model.folderWatchStatus,
                             systemImage: "eye"
                         )
+                        StatusRow(
+                            title: "New downloads",
+                            value: model.downloadsGuardStatus,
+                            systemImage: "arrow.down.circle"
+                        )
                     }
                     .padding(.vertical, 4)
                 } label: {
@@ -86,18 +99,14 @@ struct OverviewView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             FindingsList(
                                 findings: report.malwareFindings,
+                                outcome: report.outcome,
                                 quarantinedPaths: model.quarantinedOriginalPaths,
                                 quarantineAction: model.quarantine,
                                 ignoreAction: model.ignoreFinding,
-                                reviewAgainAction: model.reviewFindingAgain
+                                reviewAgainAction: model.reviewFindingAgain,
+                                quarantineAllAction: model.quarantineAll
                             )
-
-                            if !report.coverageFindings.isEmpty {
-                                Divider()
-                                Text("Coverage Alerts")
-                                    .font(.headline)
-                                CoverageAlertsList(findings: report.coverageFindings)
-                            }
+                            CoverageSummaryView(report: report, friendly: false)
                         }
                     } else {
                         EmptyStateView(
@@ -125,13 +134,7 @@ struct OverviewView: View {
         guard let report = model.latestReport else {
             return "No completed scan yet."
         }
-        let files = report.summary.scannedFiles.map { "\($0) file(s) checked" } ?? "File count unavailable"
-        let errors = report.summary.totalErrors ?? 0
-        let coverageAlerts = report.coverageFindings.count
-        if errors > 0 || coverageAlerts > 0 {
-            return "\(files); \(errors) error(s) and \(coverageAlerts) limit/encryption alert(s)."
-        }
-        return "\(files); no coverage errors were reported."
+        return report.resultSummaryText
     }
 }
 
@@ -227,9 +230,11 @@ private struct StatusHeader: View {
                 }
                 return "The latest scan reported \(latest.malwareFindings.count) malware finding(s). Review them before taking action."
             case .incomplete:
-                return "No threats were reported, but \(latest.summary.totalErrors ?? 0) item(s) could not be checked."
+                return "No threats in the files checked: \(latest.resultSummaryText)."
             case .failed:
-                return "The latest scan did not complete: \(latest.diagnosticMessage)"
+                return "The latest scan could not run: \(latest.failureReason)"
+            case .cancelled:
+                return "The latest scan was stopped early: \(latest.resultSummaryText)."
             }
         }
 

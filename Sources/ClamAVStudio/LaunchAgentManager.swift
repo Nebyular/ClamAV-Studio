@@ -32,7 +32,8 @@ struct LaunchAgentManager {
         outputDirectory: URL,
         notifyOnCompletion: Bool,
         notifyOnMalware: Bool,
-        notifyOnFailure: Bool
+        notifyOnFailure: Bool,
+        backgroundOptions: BackgroundScanOptions = BackgroundScanOptions()
     ) throws -> URL {
         let plistURL = try plistURL(for: schedule)
         try fileManager.createDirectory(
@@ -40,7 +41,7 @@ struct LaunchAgentManager {
             withIntermediateDirectories: true
         )
 
-        let plist: [String: Any] = [
+        var plist: [String: Any] = [
             "Label": label(for: schedule),
             "ProgramArguments": programArguments(
                 schedule: schedule,
@@ -52,15 +53,30 @@ struct LaunchAgentManager {
                 outputDirectory: outputDirectory,
                 notifyOnCompletion: notifyOnCompletion,
                 notifyOnMalware: notifyOnMalware,
-                notifyOnFailure: notifyOnFailure
+                notifyOnFailure: notifyOnFailure,
+                backgroundOptions: backgroundOptions
             ),
-            "StartInterval": max(schedule.intervalMinutes * 60, 60),
             "RunAtLoad": false,
             "ProcessType": "Background",
             "LowPriorityIO": true,
             "StandardOutPath": logURL(for: schedule, suffix: "out").path,
             "StandardErrorPath": logURL(for: schedule, suffix: "err").path
         ]
+
+        // Calendar schedules use StartCalendarInterval: launchd runs a job
+        // missed while the Mac slept once it wakes, so nothing is skipped.
+        switch schedule.effectiveKind {
+        case .interval:
+            plist["StartInterval"] = max(schedule.intervalMinutes * 60, 60)
+        case .daily:
+            plist["StartCalendarInterval"] = ["Hour": schedule.hour ?? 2, "Minute": schedule.minute ?? 0]
+        case .weekly:
+            plist["StartCalendarInterval"] = [
+                "Weekday": (schedule.weekday ?? 2) - 1,
+                "Hour": schedule.hour ?? 2,
+                "Minute": schedule.minute ?? 0
+            ]
+        }
 
         let data = try PropertyListSerialization.data(
             fromPropertyList: plist,
@@ -119,7 +135,8 @@ struct LaunchAgentManager {
         outputDirectory: URL,
         notifyOnCompletion: Bool,
         notifyOnMalware: Bool,
-        notifyOnFailure: Bool
+        notifyOnFailure: Bool,
+        backgroundOptions: BackgroundScanOptions
     ) -> [String] {
         var arguments = [
             cliExecutable.path,
@@ -148,6 +165,17 @@ struct LaunchAgentManager {
 
         if let yaraRulesPath, schedule.backend == .yara {
             arguments.append(contentsOf: ["--yara-rules", yaraRulesPath.path])
+        }
+
+        arguments.append(contentsOf: ["--preset", schedule.effectivePreset.rawValue])
+        arguments.append(contentsOf: ["--skip-cloud", backgroundOptions.skipCloudOnlyFiles ? "true" : "false"])
+        arguments.append(contentsOf: ["--include-media", backgroundOptions.includeMediaLibraries ? "true" : "false"])
+        arguments.append(contentsOf: ["--pause-on-battery", backgroundOptions.pauseOnBattery ? "true" : "false"])
+        if let engineSocket = backgroundOptions.engineSocketPath {
+            arguments.append(contentsOf: ["--engine-socket", engineSocket])
+        }
+        for rule in backgroundOptions.userExclusions {
+            arguments.append(contentsOf: ["--exclude", rule.pattern])
         }
 
         return arguments
@@ -196,13 +224,27 @@ struct LaunchAgentManager {
         process.standardError = output
 
         try process.run()
+        // Drain the pipe before waiting: `launchctl print` can write more than
+        // the pipe buffer holds, which would otherwise deadlock.
+        let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            let data = output.fileHandleForReading.readDataToEndOfFile()
             let message = String(decoding: data, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw ClamAVError.commandFailed(message.isEmpty ? "launchctl failed." : message)
         }
         return process.terminationStatus
     }
+}
+
+/// Options a background (LaunchAgent) scan should follow, captured when the
+/// agent is installed and refreshed whenever the related settings change.
+struct BackgroundScanOptions: Equatable {
+    var skipCloudOnlyFiles = true
+    var includeMediaLibraries = false
+    var pauseOnBattery = true
+    var userExclusions: [ExclusionRule] = []
+    /// The app's engine socket. When the app is running with its engine loaded,
+    /// the background scan uses it instead of starting clamscan.
+    var engineSocketPath: String?
 }

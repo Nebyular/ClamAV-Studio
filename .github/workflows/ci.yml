@@ -2,15 +2,40 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+# One run per branch or PR; a newer push cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**/*.swift', 'Sources/**/*.c', 'Sources/**/*.h') }}
+          restore-keys: spm-${{ runner.os }}-
+
+      - name: Read version
+        id: version
+        run: echo "marketing=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Lint (swift-format)
+        run: |
+          if xcrun --find swift-format >/dev/null 2>&1; then
+            xcrun swift-format lint --recursive Sources Checks || echo "::warning::swift-format reported style issues"
+          else
+            echo "swift-format not available on this runner; skipping."
+          fi
 
       - name: Build all Swift targets
         run: swift build
@@ -20,14 +45,34 @@ jobs:
 
       - name: Build app bundle
         env:
-          GITHUB_REPOSITORY: nebyular/ClamAV-Studio
-          MARKETING_VERSION: 0.2.0
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: bash Scripts/build-app.sh
 
       - name: Verify bundle metadata
         run: |
-          test -x ".build/app/ClamAV Studio.app/Contents/MacOS/ClamAVStudio"
-          test -x ".build/app/ClamAV Studio.app/Contents/MacOS/ClamAVStudioCLI"
-          test "$(defaults read "$PWD/.build/app/ClamAV Studio.app/Contents/Info" CFBundleIdentifier)" = "io.github.nebyular.clamavstudio"
-          test "$(defaults read "$PWD/.build/app/ClamAV Studio.app/Contents/Info" CSLatestReleaseAPIURL)" = "https://api.github.com/repos/nebyular/ClamAV-Studio/releases/latest"
+          APP=".build/app/ClamAV Studio.app"
+          test -x "$APP/Contents/MacOS/ClamAVStudio"
+          test -x "$APP/Contents/MacOS/ClamAVStudioCLI"
+          plutil -lint "$APP/Contents/Info.plist"
+          test "$(defaults read "$PWD/$APP/Contents/Info" CFBundleIdentifier)" = "io.github.nebyular.clamavstudio"
+          test "$(defaults read "$PWD/$APP/Contents/Info" CFBundleShortVersionString)" = "${{ steps.version.outputs.marketing }}"
+          lipo -archs "$APP/Contents/MacOS/ClamAVStudio" | grep -q arm64
+
+      - name: Ad-hoc sign and verify
+        run: |
+          SIGN_IDENTITY=- bash Scripts/sign-app.sh
+          bash Scripts/verify-release.sh
+
+      - name: Build DMG
+        run: bash Scripts/build-dmg.sh
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClamAV-Studio-${{ steps.version.outputs.marketing }}-${{ github.run_number }}
+          path: |
+            .build/dmg/*.dmg
+            .build/dmg/*.sha256
+          retention-days: 14

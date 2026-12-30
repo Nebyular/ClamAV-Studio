@@ -26,6 +26,13 @@ struct SettingsContainerView: View {
                 }
         }
         .environmentObject(model)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Failures from Engine, Diagnostics and other Settings actions
+            // must be visible here too; the main window may be closed.
+            if let message = model.operationError {
+                OperationFailureBanner(message: message, dismissAction: model.dismissFailure)
+            }
+        }
         .frame(minWidth: 680, minHeight: 600)
     }
 }

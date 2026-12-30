@@ -11,10 +11,25 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
+# Notarization requires a secure timestamp. Ad-hoc signatures cannot carry one.
+TIMESTAMP_FLAGS=(--timestamp)
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  TIMESTAMP_FLAGS=(--timestamp=none)
+fi
+
+# Sign nested code first, inside out. `--deep` is deprecated for signing
+# because it applies the outer entitlements and options to every helper.
 codesign \
   --force \
-  --deep \
   --options runtime \
+  "${TIMESTAMP_FLAGS[@]}" \
+  --sign "$SIGN_IDENTITY" \
+  "$APP_PATH/Contents/MacOS/ClamAVStudioCLI"
+
+codesign \
+  --force \
+  --options runtime \
+  "${TIMESTAMP_FLAGS[@]}" \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \
   "$APP_PATH"
