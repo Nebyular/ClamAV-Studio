@@ -23,14 +23,14 @@ struct FindingsList: View {
             VStack(alignment: .leading, spacing: 10) {
                 if let quarantineAllAction, pendingFindings.count > 1 {
                     HStack {
-                        Text("\(pendingFindings.count) items need a decision")
+                        Text("\(counted(pendingFindings.count, "file")) to decide on")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button {
                             quarantineAllAction(pendingFindings)
                         } label: {
-                            Label("Quarantine All", systemImage: "shippingbox.fill")
+                            Text("Quarantine All…")
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -60,26 +60,26 @@ struct FindingsList: View {
         case .noThreatsFound, .threatsFound:
             EmptyStateView(
                 systemImage: "checkmark.shield",
-                title: "No Malware Findings",
-                detail: "No malware was reported in this result."
+                title: "No threats found",
+                detail: "This scan didn't find anything."
             )
         case .incomplete:
             EmptyStateView(
                 systemImage: "exclamationmark.shield",
-                title: "No Malware in the Files Checked",
-                detail: "Some items couldn't be checked, so this is not a complete all-clear."
+                title: "No threats in the files we could check",
+                detail: "Some files couldn't be checked, so this isn't a full all-clear."
             )
         case .failed:
             EmptyStateView(
                 systemImage: "xmark.shield",
-                title: "No Result",
-                detail: "The scan did not run, so nothing was checked."
+                title: "No result",
+                detail: "The scan didn't run, so nothing was checked."
             )
         case .cancelled:
             EmptyStateView(
                 systemImage: "stop.circle",
-                title: "Nothing Found Before Stopping",
-                detail: "The scan was stopped early, so not everything was checked."
+                title: "Nothing found before it stopped",
+                detail: "The scan was stopped early, so some files weren't checked."
             )
         }
     }
@@ -87,22 +87,29 @@ struct FindingsList: View {
 
 struct CoverageAlertsList: View {
     var findings: [ThreatFinding]
+    /// Leaves out the scanner's own name for the problem.
+    var friendly = false
+    /// Files over the size limit are listed without a warning colour.
+    var quietLargeFiles = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(findings) { finding in
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: finding.effectiveKind == .encrypted ? "lock.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                    let isQuiet = quietLargeFiles && finding.isOverSizeLimit
+                    Image(systemName: isQuiet ? "doc" : finding.effectiveKind == .encrypted ? "lock.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(isQuiet ? Color.secondary : Color.orange)
                         .frame(width: 22)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(coverageTitle(for: finding))
                             .font(.headline)
-                        Text(finding.signature)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        if !friendly {
+                            Text(finding.signature)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
                         Text(finding.filePath)
                             .font(.subheadline.monospaced())
                             .foregroundStyle(.secondary)
@@ -125,11 +132,11 @@ struct CoverageAlertsList: View {
     private func coverageTitle(for finding: ThreatFinding) -> String {
         switch finding.effectiveKind {
         case .encrypted:
-            return "Encrypted content was not fully inspected"
+            return "Encrypted, so it couldn't be fully checked"
         case .scanLimit:
-            return "A configured scan limit was reached"
+            return "Too large to check fully"
         case .malware:
-            return "Malware finding"
+            return "Threat"
         }
     }
 }
@@ -157,19 +164,10 @@ private struct FindingRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                if isQuarantined {
-                    Label("Moved to quarantine", systemImage: "shippingbox.fill")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                } else if finding.isIgnored {
-                    Label("Ignored; file left in place", systemImage: "eye.slash")
+                if !isQuarantined, let ignoredAt = finding.ignoredAt {
+                    Text("Ignored \(ignoredAt.formatted(date: .abbreviated, time: .shortened)). The file is still there.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if let ignoredAt = finding.ignoredAt {
-                        Text("Marked \(ignoredAt.formatted(date: .abbreviated, time: .shortened))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
             }
 
@@ -189,28 +187,28 @@ private struct FindingRow: View {
                         Button {
                             reviewAgainAction(finding)
                         } label: {
-                            Label("Review Again", systemImage: "arrow.uturn.backward.circle")
+                            Text("Undo Ignore")
                         }
                         .controlSize(.small)
-                        .help("Mark this saved detection as needing review again.")
+                        .help("Put this back on the list of threats to decide on")
                     } else if let ignoreAction {
                         Button {
                             ignoreAction(finding)
                         } label: {
-                            Label("Ignore", systemImage: "eye.slash")
+                            Text("Ignore…")
                         }
                         .controlSize(.small)
-                        .help("Acknowledge this saved result without excluding the file from future scans.")
+                        .help("Leave the file where it is. Later scans can still find it.")
                     }
 
                     if let quarantineAction {
                         Button {
                             quarantineAction(finding)
                         } label: {
-                            Label("Quarantine", systemImage: "shippingbox")
+                            Text("Quarantine…")
                         }
                         .controlSize(.small)
-                        .help("Move this detected file into ClamAV Studio quarantine.")
+                        .help("Move the file somewhere it can't run")
                     }
                 }
             }
@@ -231,6 +229,6 @@ private struct FindingRow: View {
         if isQuarantined {
             return .green
         }
-        return finding.isIgnored ? .secondary : .orange
+        return finding.isIgnored ? .secondary : .red
     }
 }

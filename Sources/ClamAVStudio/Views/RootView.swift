@@ -7,70 +7,20 @@ struct RootView: View {
     @State private var isDropTargeted = false
     @State private var didStart = false
 
+    private var isSimple: Bool { model.interfaceMode == .simple }
+
     var body: some View {
-        NavigationSplitView {
-            List(selection: $model.selection) {
-                Section("ClamAV Studio") {
-                    ForEach(sidebarItems) { item in
-                        NavigationLink(value: item) {
-                            Label(item.title, systemImage: item.systemImage)
-                                .badge(badge(for: item))
-                        }
-                    }
-                }
-                if model.interfaceMode == .advanced, !model.recentTargets.isEmpty {
-                    Section("Recent") {
-                        ForEach(model.recentTargets.prefix(5), id: \.path) { url in
-                            Button {
-                                model.scanItems([url], source: "Manual")
-                            } label: {
-                                Label(url.lastPathComponent, systemImage: "clock")
-                            }
-                            .buttonStyle(.plain)
-                            .help("Scan \(url.path)")
-                            .disabled(!model.canStartQuickScan)
-                        }
-                    }
+        Group {
+            if isSimple {
+                // Simple has one page. History and Quarantine open over it with a back button.
+                NavigationStack { detail }
+            } else {
+                NavigationSplitView {
+                    sidebar
+                } detail: {
+                    detail
                 }
             }
-            .navigationTitle("ClamAV Studio")
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
-        } detail: {
-            detailView
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if let message = model.operationError {
-                        OperationFailureBanner(
-                            message: message,
-                            dismissAction: model.dismissFailure
-                        )
-                    }
-                }
-                .overlay {
-                    if isDropTargeted {
-                        DropOverlay()
-                    }
-                }
-                .dropDestination(for: URL.self) { urls, _ in
-                    let files = urls.filter(\.isFileURL)
-                    guard !files.isEmpty else { return false }
-                    model.scanItems(files, source: "Drag and drop")
-                    return true
-                } isTargeted: { isDropTargeted = $0 }
-                .toolbar {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        if model.interfaceMode == .advanced {
-                            Button {
-                                model.refreshInstallation()
-                            } label: {
-                                Label("Refresh", systemImage: "arrow.clockwise")
-                            }
-                            .help("Check ClamAV again")
-                            .disabled(model.workState.isBusy)
-                        }
-
-                        ScanToolbarButton()
-                    }
-                }
         }
         .installsSettingsOpener()
         .onAppear {
@@ -82,10 +32,9 @@ struct RootView: View {
             model.reloadReports()
             model.checkForAppUpdatesOnLaunch()
         }
-        .onChange(of: model.interfaceMode) { _ in
-            if let selection = model.selection, !sidebarItems.contains(selection) {
-                model.selection = .overview
-            }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // A detected file may have been deleted in Finder meanwhile.
+            model.refreshPendingThreats()
         }
         .sheet(isPresented: $model.showsFirstRunAssistant) {
             FirstRunAssistantView()
@@ -93,41 +42,91 @@ struct RootView: View {
         }
     }
 
-    private var sidebarItems: [SidebarItem] {
-        switch model.interfaceMode {
-        case .simple:
-            var items: [SidebarItem] = [.overview, .history]
-            if !model.quarantineItems.isEmpty || model.selection == .quarantine {
-                items.append(.quarantine)
+    private var sidebar: some View {
+        List(selection: $model.selection) {
+            ForEach(SidebarItem.allCases) { item in
+                NavigationLink(value: item) {
+                    Label(item.title, systemImage: item.systemImage)
+                        .badge(badge(for: item))
+                }
             }
-            return items
-        case .advanced:
-            return SidebarItem.allCases
         }
+        .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 260)
+    }
+
+    private var detail: some View {
+        page
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let message = model.operationError {
+                    OperationFailureBanner(
+                        message: message,
+                        dismissAction: model.dismissFailure
+                    )
+                }
+            }
+            .overlay {
+                if isDropTargeted {
+                    DropOverlay()
+                }
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                model.scanItems(files, source: "Drag and drop")
+                return true
+            } isTargeted: { isDropTargeted = $0 }
+            .toolbar {
+                if isSimple, currentPage != .overview {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            model.selection = .overview
+                        } label: {
+                            Label("Back", systemImage: "chevron.left")
+                        }
+                        .keyboardShortcut("[", modifiers: [.command])
+                        .help("Back to Home")
+                    }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if isSimple, currentPage == .overview {
+                        Button {
+                            model.selection = .history
+                        } label: {
+                            Label("History", systemImage: "clock.arrow.circlepath")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .help("See past scans")
+                    }
+                    // Home has its own scan buttons and progress.
+                    if currentPage != .overview {
+                        ScanToolbarButton()
+                    }
+                }
+            }
+    }
+
+    /// Simple has no Scan or Automation page, so those fall back to Home.
+    private var currentPage: SidebarItem {
+        let selection = model.selection ?? .overview
+        return isSimple && (selection == .scan || selection == .automation) ? .overview : selection
     }
 
     private func badge(for item: SidebarItem) -> Int {
         switch item {
+        case .overview:
+            return model.pendingThreats.count
         case .quarantine:
             return model.quarantineItems.count
-        case .overview:
-            return model.latestReport?.unreviewedMalwareFindings.filter {
-                !model.quarantinedOriginalPaths.contains($0.filePath)
-            }.count ?? 0
         default:
             return 0
         }
     }
 
     @ViewBuilder
-    private var detailView: some View {
-        switch model.selection ?? .overview {
+    private var page: some View {
+        switch currentPage {
         case .overview:
-            if model.interfaceMode == .simple {
-                SimpleHomeView()
-            } else {
-                OverviewView()
-            }
+            HomeView()
         case .scan:
             ScanView()
         case .history:
@@ -170,13 +169,6 @@ struct ScanToolbarButton: View {
                 Button("Scan Downloads") { model.scanDownloadsFolder() }
                 Button("Scan Folder…") { model.chooseAndScanItems() }
                 Button("Full Scan") { model.startFullScan() }
-                if model.interfaceMode == .advanced, let target = model.scanTarget {
-                    Divider()
-                    Button("Scan \(target.lastPathComponent) with \(model.resolvedBackend(model.effectiveBackend).displayName)") {
-                        model.startScan()
-                    }
-                    .disabled(!model.canStartScan)
-                }
                 if !model.recentTargets.isEmpty {
                     Divider()
                     Section("Recent") {
@@ -186,7 +178,7 @@ struct ScanToolbarButton: View {
                     }
                 }
             } label: {
-                Label("Scan", systemImage: "magnifyingglass")
+                Label("Quick Scan", systemImage: "magnifyingglass")
                     .labelStyle(.titleAndIcon)
             } primaryAction: {
                 model.startQuickScan()
@@ -195,7 +187,7 @@ struct ScanToolbarButton: View {
             .fixedSize()
             .disabled(!model.canStartQuickScan)
             .help(model.canStartQuickScan
-                ? "Click for a Quick Scan, or hold for more choices"
+                ? "Start a Quick Scan, or use the arrow for other scans"
                 : (model.startBlockedReason(for: model.presetBackend(), needsTarget: false) ?? ""))
         }
     }

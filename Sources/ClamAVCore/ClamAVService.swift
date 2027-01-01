@@ -185,7 +185,7 @@ public struct ClamAVService {
         let sampleConfiguration = configOverride == nil ? layout.sampleConfiguration : nil
         let databaseDirectory = existingDirectory(database) ?? firstDirectory(in: Self.databaseSearchPaths)
         guard let databaseDirectory else {
-            throw ClamAVError.commandFailed("ClamAV signature database directory was not found.")
+            throw ClamAVError.commandFailed("The malware definitions folder wasn't found.")
         }
 
         let state = clamdConfigurationState(
@@ -306,7 +306,12 @@ public struct ClamAVService {
         let streamed = progressState.snapshot
         let parsed = Self.parseClamscanTranscript(transcript)
         let findings = (streamed.findings + parsed.findings).uniqued(by: \.rawLine)
-        let summary = streamed.summary.merging(parsed.summary)
+        var summary = streamed.summary.merging(parsed.summary)
+        var coverage = ScanCoverage()
+        let readErrors = Self.readErrors(in: transcript)
+        if !readErrors.isEmpty {
+            summary.totalErrors = coverage.record(readErrors, reportedErrors: summary.totalErrors)
+        }
 
         return ScanReport(
             target: target,
@@ -318,7 +323,8 @@ public struct ClamAVService {
             findings: findings,
             summary: summary,
             transcript: transcript,
-            transcriptWasTruncated: result.transcriptWasTruncated
+            transcriptWasTruncated: result.transcriptWasTruncated,
+            coverage: readErrors.isEmpty ? nil : coverage
         )
     }
 
@@ -343,10 +349,18 @@ public struct ClamAVService {
         let endedAt = Date()
         let parsedFindings = Self.parseYaraTranscript(result.transcript)
         let findings = (progressState.findings + parsedFindings).uniqued(by: \.rawLine)
+        // YARA exits with 1 when its only file couldn't be opened.
+        var coverage = ScanCoverage()
+        let readErrors = Self.readErrors(in: result.transcript)
+        let otherErrors = result.transcript.components(separatedBy: .newlines)
+            .filter { $0.hasPrefix("error") }.count - readErrors.count
+        let terminationStatus = result.terminationStatus == 1 && !readErrors.isEmpty && otherErrors <= 0
+            ? 0
+            : result.terminationStatus
         let summary = ScanSummary(
             scannedFiles: nil,
             infectedFiles: findings.count,
-            totalErrors: result.terminationStatus > 1 ? 1 : 0,
+            totalErrors: coverage.record(readErrors, reportedErrors: terminationStatus > 1 ? 1 : 0),
             elapsedSeconds: endedAt.timeIntervalSince(startedAt)
         )
 
@@ -356,11 +370,12 @@ public struct ClamAVService {
             backend: .yara,
             startedAt: startedAt,
             endedAt: endedAt,
-            terminationStatus: result.terminationStatus,
+            terminationStatus: terminationStatus,
             findings: findings,
             summary: summary,
             transcript: result.transcript,
-            transcriptWasTruncated: result.transcriptWasTruncated
+            transcriptWasTruncated: result.transcriptWasTruncated,
+            coverage: readErrors.isEmpty ? nil : coverage
         )
     }
 
@@ -382,7 +397,7 @@ public struct ClamAVService {
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else {
-            throw ClamAVError.commandFailed("The selected YARA rules folder could not be read.")
+            throw ClamAVError.commandFailed("Couldn't read the YARA rules folder.")
         }
 
         let files = enumerator.compactMap { item -> URL? in
@@ -419,7 +434,7 @@ public struct ClamAVService {
         )
         guard result.terminationStatus == 0 else {
             throw ClamAVError.commandFailed(
-                "YARA could not load the selected rules: \(ScanReport.diagnosticMessage(from: result.transcript))"
+                "YARA couldn't load the rules: \(ScanReport.diagnosticMessage(from: result.transcript))"
             )
         }
         return ruleFiles
@@ -436,7 +451,7 @@ public struct ClamAVService {
 
         let readiness = definitionReadiness(updater: updater, database: database)
         guard let databaseDirectory = readiness.databaseDirectory else {
-            throw ClamAVError.commandFailed("ClamAV signature database directory was not found.")
+            throw ClamAVError.commandFailed("The malware definitions folder wasn't found.")
         }
 
         let configurationPath: URL?
@@ -510,22 +525,22 @@ public struct ClamAVService {
 
         switch configurationState {
         case .unavailable:
-            issues.append("freshclam was not detected.")
+            issues.append("freshclam wasn't found.")
         case .missing:
             issues.append("freshclam.conf is missing.")
         case .sampleOnly:
-            issues.append("Only freshclam.conf.sample was found.")
+            issues.append("freshclam.conf hasn't been created yet.")
         case .exampleTemplate:
-            issues.append("freshclam.conf still contains the Example directive.")
+            issues.append("freshclam.conf hasn't been set up yet.")
         case .ready:
             break
         }
 
         switch databaseState {
         case .unavailable:
-            issues.append("The ClamAV signature database directory was not detected.")
+            issues.append("Malware definitions haven't been downloaded yet.")
         case .empty:
-            issues.append("The ClamAV signature database is empty.")
+            issues.append("Malware definitions haven't been downloaded yet.")
         case .ready:
             break
         }
@@ -551,7 +566,7 @@ public struct ClamAVService {
         guard let daemonScanner else {
             return DaemonReadiness(
                 configurationState: .unavailable,
-                statusMessage: "clamdscan was not detected."
+                statusMessage: "clamdscan wasn't found."
             )
         }
 
@@ -583,7 +598,7 @@ public struct ClamAVService {
                 configurationState: .sampleOnly,
                 configurationPath: configuration,
                 sampleConfigurationPath: sampleConfiguration,
-                statusMessage: "Only clamd.conf.sample was found. The daemon is not configured yet."
+                statusMessage: "clamd.conf hasn't been created yet."
             )
         case .exampleTemplate:
             return DaemonReadiness(
@@ -667,6 +682,11 @@ public struct ClamAVService {
         }
 
         return (findings, summary)
+    }
+
+    static func readErrors(in transcript: String) -> [ScannerReadError] {
+        transcript.components(separatedBy: .newlines)
+            .compactMap { ScannerReadError.parse($0, home: NSHomeDirectory()) }
     }
 
     public static func parseYaraTranscript(_ transcript: String) -> [ThreatFinding] {

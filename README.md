@@ -17,7 +17,7 @@ Current DMGs are ad-hoc signed because the project does not yet have an Apple De
 
 ## What It Does
 
-- Offers a **Simple** interface (Quick Scan, Scan Folder…, Full Scan and plain-language results) and an **Advanced** interface with every engine, profile, schedule, exclusion and diagnostic. Switch with View › Show Advanced Interface (⌥⌘A).
+- Has two interfaces. **Simple** is a single page with the scan buttons, your results and protection switches. **Advanced** adds a sidebar, scan engines, custom schedules, exclusions, YARA and diagnostics. Switch with View › Show Advanced Interface (⌥⌘A).
 - Scans with a private, app-managed ClamAV engine (`clamd`) that keeps signatures loaded and uses every processor core. Files are opened by the app and handed to clamd by descriptor, so macOS privacy permissions stay with ClamAV Studio. Falls back to `clamscan` when clamd is not installed.
 - Walks files the way macOS expects: it skips the signed system volume, other drives, Time Machine data and iCloud/File Provider placeholders (which would otherwise be downloaded), and it reports exactly what could not be read and why.
 - Scans what you drop onto the window or Dock icon, or choose from Finder's Services menu ("Scan with ClamAV Studio").
@@ -226,7 +226,7 @@ Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Deve
 
 The app follows native macOS conventions:
 
-- `NavigationSplitView` for sidebar structure.
+- `NavigationSplitView` for the Advanced sidebar and `NavigationStack` for the single-page Simple interface.
 - Standard toolbar and command menu actions.
 - Grouped forms for settings and operational controls.
 - SF Symbols for action and status glyphs.

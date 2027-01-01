@@ -5,7 +5,7 @@ import SwiftUI
 
 /// How much of ClamAV Studio the user sees.
 enum InterfaceMode: String, CaseIterable, Identifiable {
-    /// Three scan buttons, a plain-language status and nothing technical.
+    /// One page: status, three scan buttons and protection switches.
     case simple
     /// Every engine, profile, schedule, exclusion and diagnostic control.
     case advanced
@@ -22,9 +22,9 @@ enum InterfaceMode: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .simple:
-            return "Quick, Folder and Full scans with plain-language results. Recommended for most people."
+            return "One page with the scan buttons and your results. Best for most people."
         case .advanced:
-            return "Scan engines, profiles, schedules, exclusions, YARA and diagnostics."
+            return "Adds scan engines, custom schedules, exclusions, YARA and diagnostics."
         }
     }
 }

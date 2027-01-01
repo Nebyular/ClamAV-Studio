@@ -139,7 +139,7 @@ public enum ScanEngine: Sendable {
     /// ClamAV Studio's own clamd, reached over its socket with descriptor passing.
     case managed(ManagedClamdEngine, workers: Int)
     /// A one-off clamscan process over an explicit file list.
-    case clamscan(executable: URL, profile: ScanProfile, databasePath: URL?)
+    case clamscan(executable: URL, profile: ScanProfile, databasePath: URL?, sizeLimit: ScanSizeLimit = .standard)
     /// A clamd that is already running, such as the app's engine when a
     /// background schedule fires while ClamAV Studio is open.
     case socket(path: String, workers: Int)
@@ -177,7 +177,7 @@ public struct ScanRunner: Sendable {
         case .socket(let path, let workers):
             let client = ClamdClient(socketPath: path)
             guard client.ping() else {
-                return failureReport(scope: scope, preset: preset, startedAt: startedAt, message: "The scanning engine is not running.")
+                return failureReport(scope: scope, preset: preset, startedAt: startedAt, message: "The engine isn't running.")
             }
             return await runOnClient(
                 client,
@@ -188,12 +188,13 @@ public struct ScanRunner: Sendable {
                 priority: priority,
                 startedAt: startedAt
             )
-        case .clamscan(let executable, let profile, let databasePath):
+        case .clamscan(let executable, let profile, let databasePath, let sizeLimit):
             return await runClamscan(
                 scope: scope,
                 executable: executable,
                 profile: profile,
                 databasePath: databasePath,
+                sizeLimit: sizeLimit,
                 preset: preset,
                 recorder: recorder,
                 priority: priority,
@@ -214,7 +215,7 @@ public struct ScanRunner: Sendable {
         startedAt: Date
     ) async -> ScanReport {
         do {
-            recorder.setStatus("Starting the scanning engine…")
+            recorder.setStatus("Starting the engine…")
             try await engine.ensureRunning()
             await engine.setPriority(priority)
         } catch {
@@ -347,7 +348,7 @@ public struct ScanRunner: Sendable {
         _ = fcntl(fd, F_SETFL, 0)
 
         do {
-            switch try client.scan(fileDescriptor: fd) {
+            switch try client.scan(fileDescriptor: fd, isCancelled: { recorder.isCancelled }) {
             case .clean:
                 break
             case .found(let signature):
@@ -363,6 +364,8 @@ public struct ScanRunner: Sendable {
                 recorder.issue("\(file.path): \(message) ERROR")
             }
             recorder.scanned(path: file.path, size: file.size)
+        } catch is CancellationError {
+            return
         } catch {
             // A transport failure means the engine itself is gone.
             collector.setEngineFailure(error.localizedDescription)
@@ -376,6 +379,7 @@ public struct ScanRunner: Sendable {
         executable: URL,
         profile: ScanProfile,
         databasePath: URL?,
+        sizeLimit: ScanSizeLimit,
         preset: ScanPreset,
         recorder: ScanProgressRecorder,
         priority: EnginePriority,
@@ -417,7 +421,7 @@ public struct ScanRunner: Sendable {
         defer { try? FileManager.default.removeItem(at: listURL) }
 
         guard let prepared else {
-            return failureReport(scope: scope, preset: preset, startedAt: startedAt, message: "Could not prepare the list of files to scan.")
+            return failureReport(scope: scope, preset: preset, startedAt: startedAt, message: "Couldn't list the files to scan.")
         }
         if recorder.isCancelled {
             return cancelledReport(scope: scope, preset: preset, startedAt: startedAt, coverage: prepared.coverage, backend: .clamscan)
@@ -432,10 +436,11 @@ public struct ScanRunner: Sendable {
             recursive: false,
             databasePath: databasePath,
             streamCleanFiles: true,
-            fileListPath: listURL
+            fileListPath: listURL,
+            sizeLimit: sizeLimit
         )
         let sizes = prepared.sizes
-        let progress = ClamscanLineRouter(recorder: recorder, sizes: sizes)
+        let progress = ClamscanLineRouter(recorder: recorder, sizes: sizes, home: enumerator.home)
         let result: CommandResult
         do {
             result = try await withTaskCancellationHandler {
@@ -459,9 +464,7 @@ public struct ScanRunner: Sendable {
         var summary = progress.summary.merging(parsed.summary)
         summary.elapsedSeconds = endedAt.timeIntervalSince(startedAt)
         var coverage = prepared.coverage
-        for item in progress.unreadable {
-            coverage.recordUnreadable(item)
-        }
+        summary.totalErrors = coverage.record(progress.readErrors, reportedErrors: summary.totalErrors)
 
         return ScanReport(
             target: scope.primaryTarget,
@@ -633,16 +636,18 @@ final class ClamscanLineRouter: @unchecked Sendable {
     private let sizes: [String: Int64]
     private var storedFindings: [ThreatFinding] = []
     private var storedSummary = ScanSummary()
-    private var storedUnreadable: [UnreadableItem] = []
+    private let home: String
+    private var storedReadErrors: [ScannerReadError] = []
 
-    init(recorder: ScanProgressRecorder, sizes: [String: Int64]) {
+    init(recorder: ScanProgressRecorder, sizes: [String: Int64], home: String) {
+        self.home = home
         self.recorder = recorder
         self.sizes = sizes
     }
 
     var findings: [ThreatFinding] { lock.lock(); defer { lock.unlock() }; return storedFindings }
     var summary: ScanSummary { lock.lock(); defer { lock.unlock() }; return storedSummary }
-    var unreadable: [UnreadableItem] { lock.lock(); defer { lock.unlock() }; return storedUnreadable }
+    var readErrors: [ScannerReadError] { lock.lock(); defer { lock.unlock() }; return storedReadErrors }
 
     func consume(_ raw: String) {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -662,15 +667,10 @@ final class ClamscanLineRouter: @unchecked Sendable {
             // clamscan's companion line for a detection; the FOUND line carries the result.
             return
         }
-        if line.hasSuffix(" ERROR"), let separator = line.range(of: ": ", options: .backwards) {
-            let path = String(line[..<separator.lowerBound])
-            if path.hasPrefix("/") {
-                let message = String(line[separator.upperBound...].dropLast(" ERROR".count))
-                let reason: UnreadableReason = message.localizedCaseInsensitiveContains("access") ? .permission : .other
-                lock.lock(); storedUnreadable.append(UnreadableItem(path: path, reason: reason, message: message)); lock.unlock()
-                recorder.issue(line)
-                return
-            }
+        if let error = ScannerReadError.parse(line, home: home) {
+            lock.lock(); storedReadErrors.append(error); lock.unlock()
+            recorder.issue("\(error.item.path): \(error.item.message ?? error.item.reason.displayText)")
+            return
         }
         if let (key, value) = ClamAVService.splitSummaryLine(line) {
             lock.lock(); ClamAVService.applySummaryValue(value, for: key, to: &storedSummary); lock.unlock()

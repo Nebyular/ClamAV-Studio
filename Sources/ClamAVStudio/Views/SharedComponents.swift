@@ -7,18 +7,19 @@ extension ScanOutcome {
     var tint: Color {
         switch self {
         case .noThreatsFound: return .green
-        case .threatsFound, .incomplete: return .orange
+        case .threatsFound: return .red
+        case .incomplete: return .orange
         case .failed: return .red
         case .cancelled: return .secondary
         }
     }
 
-    /// Plain-language headline for Simple mode.
-    var friendlyHeadline: String {
+    /// Headline for a finished scan.
+    var headline: String {
         switch self {
         case .noThreatsFound: return "No threats found"
-        case .threatsFound: return "Threats need your attention"
-        case .incomplete: return "Finished, but some items couldn't be checked"
+        case .threatsFound: return "Threats found"
+        case .incomplete: return "No threats in the files we could check"
         case .failed: return "The scan couldn't run"
         case .cancelled: return "The scan was stopped"
         }
@@ -65,7 +66,7 @@ extension View {
 
 // MARK: - Scan buttons
 
-/// Quick Scan, Scan Folder… and Full Scan, used on Simple Home and the Scan page.
+/// Quick Scan, Scan Folder… and Full Scan, on Home.
 struct ScanPresetButtons: View {
     @EnvironmentObject private var model: AppModel
     var layout: Axis = .horizontal
@@ -77,7 +78,7 @@ struct ScanPresetButtons: View {
         stack {
             PresetButton(
                 title: "Quick Scan",
-                detail: "Downloads, Desktop, Mail, startup items and apps",
+                detail: "Where malware usually lands",
                 systemImage: ScanPreset.quick.systemImage,
                 prominent: true
             ) {
@@ -85,7 +86,7 @@ struct ScanPresetButtons: View {
             }
             PresetButton(
                 title: "Scan Folder…",
-                detail: "Choose files or folders",
+                detail: "Pick files or folders",
                 systemImage: "folder.badge.questionmark",
                 prominent: false
             ) {
@@ -93,13 +94,15 @@ struct ScanPresetButtons: View {
             }
             PresetButton(
                 title: "Full Scan",
-                detail: "Your home folder, apps and shared folders",
+                detail: "Home folder, apps and shared folders",
                 systemImage: ScanPreset.full.systemImage,
                 prominent: false
             ) {
                 model.startFullScan()
             }
         }
+        // Equal heights even when one description wraps.
+        .fixedSize(horizontal: false, vertical: true)
         .disabled(!model.canStartQuickScan)
         .help(model.canStartQuickScan ? "" : (model.startBlockedReason(for: model.presetBackend(), needsTarget: false) ?? ""))
     }
@@ -129,26 +132,30 @@ private struct PresetButton: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
-            .contentShape(Rectangle())
+            .padding(.vertical, 10)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: .infinity, alignment: .leading)
         }
-        .modifier(PresetButtonStyle(prominent: prominent))
+        .buttonStyle(PresetButtonStyle(prominent: prominent))
         .accessibilityLabel(title)
         .accessibilityHint(detail)
     }
 }
 
-private struct PresetButtonStyle: ViewModifier {
+/// The system bezel has a fixed height and crops two-line labels, so this draws its own.
+private struct PresetButtonStyle: ButtonStyle {
     var prominent: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
-    func body(content: Content) -> some View {
-        if prominent {
-            content.buttonStyle(.borderedProminent).controlSize(.large)
-        } else {
-            content.buttonStyle(.bordered).controlSize(.large)
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        configuration.label
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .background(prominent ? Color.accentColor : Color(nsColor: .controlBackgroundColor), in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(prominent ? 0 : 0.12)))
+            .brightness(configuration.isPressed ? -0.08 : 0)
+            .opacity(isEnabled ? 1 : 0.5)
+            .contentShape(shape)
     }
 }
 
@@ -196,7 +203,7 @@ struct ScanProgressCard: View {
                     Text(liveScan.progressText)
                     if !liveScan.findings.isEmpty {
                         Label("\(liveScan.findings.filter { $0.effectiveKind == .malware }.count) found", systemImage: "exclamationmark.shield.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.red)
                     }
                     Spacer()
                     if let remaining = liveScan.remainingText {
@@ -240,7 +247,6 @@ struct ScanProgressCard: View {
 /// Headline for a finished scan, built from counts rather than raw output.
 struct ScanResultHeader: View {
     var report: ScanReport
-    var friendly: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -250,7 +256,7 @@ struct ScanResultHeader: View {
                 .frame(width: 34)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(friendly ? report.outcome.friendlyHeadline : report.outcome.displayName)
+                Text(report.outcome.headline)
                     .font(.title3.weight(.semibold))
                 Text("\(report.displayTitle) · \(report.endedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.subheadline)
@@ -301,13 +307,13 @@ struct CoverageSummaryView: View {
                                         .lineLimit(1)
                                 }
                             }
-                            if (coverage?.unreadableCount ?? 0) > 50 {
-                                Text("…and \((coverage?.unreadableCount ?? 0) - 50) more")
+                            if skippedCount > 50 {
+                                Text("…and \((skippedCount - 50).formatted()) more")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             if unreadable.contains(where: { $0.reason == .permission || $0.reason == .protectedByMacOS }) {
-                                Button("Open Full Disk Access Settings…") {
+                                Button("Open Full Disk Access Settings") {
                                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                                 }
                                 .controlSize(.small)
@@ -317,48 +323,53 @@ struct CoverageSummaryView: View {
                         .padding(.top, 4)
                     } label: {
                         Label(
-                            (coverage?.unreadableCount ?? 0) > 0
-                                ? "\(coverage?.unreadableCount ?? 0) item(s) couldn't be read"
+                            report.readProblemCount > 0
+                                ? "\(counted(report.readProblemCount, "item")) couldn't be read"
                                 : "Show skipped items",
-                            systemImage: "lock.trianglebadge.exclamationmark"
+                            systemImage: report.readProblemCount > 0 ? "exclamationmark.triangle" : "lock"
                         )
-                        .foregroundStyle((coverage?.unreadableCount ?? 0) > 0 ? Color.orange : Color.secondary)
+                        .foregroundStyle(report.readProblemCount > 0 ? Color.orange : Color.secondary)
                     }
                 }
                 if !report.coverageFindings.isEmpty {
-                    if friendly {
-                        Label(
-                            "\(report.coverageFindings.count) very large or encrypted file(s) could only be partly checked.",
-                            systemImage: "doc.badge.ellipsis"
-                        )
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    } else {
-                        CoverageAlertsList(findings: report.coverageFindings)
+                    CoverageAlertsList(
+                        findings: report.coverageFindings,
+                        friendly: friendly,
+                        quietLargeFiles: !report.largeFilesNeedAttention
+                    )
+                    if report.coverageFindings.contains(where: { $0.effectiveKind == .scanLimit }) {
+                        LargeFilesInfoButton(title: "About Large Files…", showsPicker: true)
                     }
                 }
             }
         }
     }
 
+    private var skippedCount: Int {
+        (report.coverage?.unreadableCount ?? 0) + (report.coverage?.protectedByMacOSCount ?? 0)
+    }
+
     private var coverageNotes: [String] {
         guard let coverage = report.coverage else { return [] }
         var notes: [String] = []
-        if let protected = coverage.protectedByMacOSCount, protected > 0 {
-            notes.append("\(protected.formatted()) macOS-private item(s) were skipped. Give ClamAV Studio Full Disk Access to include them.")
+        if coverage.deniedCount > 0 {
+            notes.append("Skipped \(counted(coverage.deniedCount, "item")) that macOS didn't let the scan read. Full Disk Access lets scans include more of them.")
+        }
+        if coverage.goneCount > 0 {
+            notes.append("Skipped \(counted(coverage.goneCount, "item")) deleted or moved before the scan got there.")
         }
         if coverage.cloudOnlySkipped > 0 {
-            notes.append("\(coverage.cloudOnlySkipped.formatted()) cloud-only file(s) were not downloaded to be scanned.")
+            notes.append("Skipped \(counted(coverage.cloudOnlySkipped, "file")) stored only in the cloud.")
         }
         if !friendly {
             if coverage.excludedItems > 0 {
-                notes.append("\(coverage.excludedItems.formatted()) item(s) skipped by exclusions.")
+                notes.append("Skipped \(counted(coverage.excludedItems, "item")) on your exclusions list.")
             }
             if coverage.lowRiskFilesSkipped > 0 {
-                notes.append("\(coverage.lowRiskFilesSkipped.formatted()) low-risk file(s) skipped by Quick Scan.")
+                notes.append("Quick Scan skipped \(counted(coverage.lowRiskFilesSkipped, "low-risk file")).")
             }
             if coverage.otherVolumesSkipped > 0 {
-                notes.append("\(coverage.otherVolumesSkipped.formatted()) folder(s) on other drives were not entered.")
+                notes.append("Skipped \(counted(coverage.otherVolumesSkipped, "folder")) on other drives.")
             }
         }
         return notes

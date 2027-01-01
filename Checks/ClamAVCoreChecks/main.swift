@@ -261,7 +261,12 @@ private func checkOutcomeSemantics() {
     )
     expect(!limited.foundThreats, "scan-limit alerts are not malware")
     expect(limited.coverageFindings == [coverage], "scan-limit alert is retained as a coverage issue")
-    expect(limited.outcome == .incomplete, "scan-limit alert makes coverage incomplete")
+    expect(limited.outcome == .noThreatsFound, "a file over the size limit is quiet by default")
+    var warned = limited
+    warned.warnsAboutLargeFiles = true
+    expect(warned.outcome == .incomplete, "scan-limit alert makes coverage incomplete when warnings are on")
+    let decoded = try? JSONDecoder().decode(ScanReport.self, from: JSONEncoder().encode(warned))
+    expect(decoded?.warnsAboutLargeFiles == true, "the choice is saved with the scan")
 
     let parsed = ClamAVService.parseClamscanTranscript(coverage.rawLine)
     expect(parsed.findings.first?.effectiveKind == .scanLimit, "parsed limit warning is classified")
@@ -752,9 +757,57 @@ private func checkExitTwoWithSummaryIsIncomplete() {
         target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
         startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
         summary: ScanSummary(scannedFiles: 3, infectedFiles: 0, totalErrors: 0), transcript: "",
+        coverage: ScanCoverage(unreadableCount: 1, unreadable: [UnreadableItem(path: "/x/bad", reason: .other)])
+    )
+    expect(unreadable.outcome == .incomplete, "a file that should be readable but isn't makes a scan incomplete")
+
+    func outcome(_ reasons: [UnreadableReason], scanned: Int = 3, errors: Int? = nil) -> ScanOutcome {
+        var coverage = ScanCoverage()
+        for (index, reason) in reasons.enumerated() {
+            coverage.recordUnreadable(UnreadableItem(path: "/x/\(index)", reason: reason))
+        }
+        return ScanReport(
+            target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+            startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
+            summary: ScanSummary(scannedFiles: scanned, infectedFiles: 0, totalErrors: errors ?? coverage.unreadableCount),
+            transcript: "", coverage: coverage
+        ).outcome
+    }
+    expect(outcome([.permission, .protectedByMacOS]) == .noThreatsFound, "files macOS denies don't make a scan incomplete")
+    expect(outcome([.missing]) == .noThreatsFound, "vanished files don't make a scan incomplete")
+    expect(outcome([.missing], scanned: 0) == .noThreatsFound, "a scan whose only file vanished passes")
+    expect(outcome([.permission], scanned: 0) == .incomplete, "a scan denied everything isn't an all-clear")
+    expect(outcome([.permission, .missing, .other]) == .incomplete, "a real read error still counts beside excused ones")
+    expect(outcome([.permission], errors: 2) == .incomplete, "an engine error still counts beside a denied file")
+
+    func large(_ names: [String], scanned: Int? = 5, target: String = "/x", warn: Bool? = nil, signature: String = "Heuristics.Limits.Exceeded.MaxFileSize") -> ScanReport {
+        var report = ScanReport(
+            target: URL(fileURLWithPath: target), profile: .deep, backend: .engine,
+            startedAt: Date(), endedAt: Date(), terminationStatus: 0,
+            findings: names.map { ThreatFinding(filePath: $0, signature: signature, rawLine: $0) },
+            summary: ScanSummary(scannedFiles: scanned, infectedFiles: 0, totalErrors: 0), transcript: ""
+        )
+        report.warnsAboutLargeFiles = warn
+        return report
+    }
+    expect(large(["/x/a"]).outcome == .noThreatsFound, "large files are quiet by default")
+    expect(large(["/x/a"]).resultSummaryText.contains("1 file too large"), "a quiet large file is still mentioned")
+    expect(large(["/x/a"], warn: true).outcome == .incomplete, "large files warn when asked to")
+    expect(large(["/x/a"], target: "/x/a").outcome == .incomplete, "a chosen file that is too large isn't an all-clear")
+    expect(large(["/x/a", "/x/b"], scanned: 2).outcome == .incomplete, "a scan of only large files isn't an all-clear")
+    expect(large(["/x/a"], signature: "Heuristics.Limits.Exceeded.MaxRecursion").outcome == .incomplete, "other limits still warn")
+    expect(large(["/x/a"], signature: "Heuristics.Encrypted.Zip").outcome == .incomplete, "encrypted files still warn")
+    var pair = large(["/x/a"])
+    pair.targets = [URL(fileURLWithPath: "/x/a"), URL(fileURLWithPath: "/x/b")]
+    expect(pair.outcome == .incomplete, "one large download among several is reported")
+
+    let saved = ScanReport(
+        target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+        startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
+        summary: ScanSummary(scannedFiles: 3, infectedFiles: 0, totalErrors: 1), transcript: "",
         coverage: ScanCoverage(unreadableCount: 1, unreadable: [UnreadableItem(path: "/x/locked", reason: .permission)])
     )
-    expect(unreadable.outcome == .incomplete, "unreadable folders make a scan incomplete")
+    expect(saved.outcome == .noThreatsFound, "reports saved before this change follow the same rule")
 }
 
 private func checkInjectedFindingsAreRejected() {
@@ -781,7 +834,116 @@ private func checkClamdVerdictParsing() {
     expect(ClamdClient.parseVerdict("fd[12]: Can't open file ERROR") == .error(message: "Can't open file"), "clamd ERROR")
 }
 
-private func checkExclusionsAndTargets() {
+/// Plays back each tool's own wording for files it couldn't read.
+private func checkScannerReadErrors() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("read errors: \(UUID().uuidString)").resolvingSymlinksInPath()
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let good = root.appendingPathComponent("good").path, denied = root.appendingPathComponent("denied").path, gone = root.appendingPathComponent("gone").path
+    try "x".write(toFile: good, atomically: true, encoding: .utf8)
+    try "x".write(toFile: denied, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: denied)
+    defer { try? fm.removeItem(at: root) }
+
+    func run(_ output: [String], exit status: Int, yara: Bool = false, backend: ScanBackend = .clamdscan, target: URL? = nil) async throws -> ScanReport {
+        let script = root.appendingPathComponent("tool.sh")
+        let body = "#!/bin/sh\ncat <<'EOT'\n" + output.joined(separator: "\n") + "\nEOT\nexit \(status)\n"
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let service = ClamAVService()
+        if yara {
+            return try await service.scanYara(target: target ?? root, options: YaraScanOptions(ruleFiles: [script], recursive: true), executable: script) { _ in }
+        }
+        return try await service.scan(target: target ?? root, options: ScanOptions(), scanner: script, backend: backend)
+    }
+    func summary(_ errors: Int) -> [String] {
+        ["----------- SCAN SUMMARY -----------", "Infected files: 0", "Total errors: \(errors)"]
+    }
+
+    var report = try await run(["\(denied): Access denied. ERROR", "\(gone): File path check failure: No such file or directory. ERROR"] + summary(2), exit: 2)
+    expect(report.outcome == .noThreatsFound, "clamdscan: denied and vanished files pass (\(report.outcome), \(String(describing: report.coverage)))")
+    report = try await run(["\(denied): Failed to open file"] + summary(1), exit: 2)
+    expect(report.outcome == .noThreatsFound, "clamdscan with fdpass: a denied file passes")
+    report = try await run(["ERROR: Can't access file \(gone)"] + summary(1), exit: 2, target: URL(fileURLWithPath: gone))
+    expect(report.outcome == .noThreatsFound, "clamdscan: a vanished target passes")
+    report = try await run(["\(denied): Failed to open file"] + summary(1), exit: 2, target: URL(fileURLWithPath: denied))
+    expect(report.outcome == .incomplete, "clamdscan: a denied target isn't an all-clear")
+    report = try await run(["\(good): Access denied. ERROR"] + summary(1), exit: 2)
+    expect(report.outcome == .incomplete, "a daemon that can't read what the app can is still a problem")
+    report = try await run(["\(denied): Access denied. ERROR"] + summary(2), exit: 2)
+    expect(report.outcome == .incomplete, "an error the tool counts but doesn't name still counts")
+    report = try await run(["ERROR: Could not connect to clamd"], exit: 2)
+    expect(report.outcome == .failed, "a scan that never ran is still failed")
+
+    report = try await run(["\(denied): Access denied", "\(gone): No such file or directory", "WARNING: \(gone): Can't access file", "Scanned files: 1"] + summary(1), exit: 2, backend: .clamscan)
+    expect(report.outcome == .noThreatsFound && report.coverage?.goneCount == 1 && report.coverage?.deniedCount == 1, "clamscan: denied and vanished files pass")
+
+    report = try await run(["error scanning \(gone): could not open file"], exit: 1, yara: true, target: URL(fileURLWithPath: gone))
+    expect(report.outcome == .noThreatsFound, "YARA: a vanished target passes")
+    report = try await run(["error: rule is broken", "error scanning \(gone): could not open file"], exit: 1, yara: true)
+    expect(report.outcome == .failed, "YARA: other errors still fail")
+
+    let unplugged = FileEnumerator().enumerate(ScanScope(targets: [ScanTargetSpec(URL(fileURLWithPath: "/Volumes/\(UUID().uuidString)/Photos"))])) { _ in }
+    expect(unplugged.unreadable.first?.reason == .other, "an unplugged drive isn't a vanished file")
+}
+
+private func checkThreatReview() {
+    func report(_ path: String, threat: Bool, ignored: Bool = false) -> ScanReport {
+        let finding = ThreatFinding(
+            filePath: path,
+            signature: "Eicar-Test-Signature",
+            rawLine: "\(path): Eicar-Test-Signature FOUND",
+            kind: .malware,
+            ignoredAt: ignored ? Date() : nil
+        )
+        return ScanReport(
+            target: URL(fileURLWithPath: path),
+            profile: .balanced,
+            startedAt: Date(),
+            endedAt: Date(),
+            terminationStatus: threat ? 1 : 0,
+            findings: threat ? [finding] : [],
+            summary: ScanSummary(scannedFiles: 1, infectedFiles: threat ? 1 : 0),
+            transcript: ""
+        )
+    }
+    func pending(_ reports: [ScanReport], quarantined: Set<String> = [], exists: Bool = true) -> [String] {
+        ThreatReview.unresolved(reports: reports, quarantinedPaths: quarantined, fileExists: { _ in exists }).map(\.filePath)
+    }
+    let bad = report("/tmp/bad", threat: true)
+    expect(pending([report("/tmp/other", threat: false), bad]) == ["/tmp/bad"], "a clean scan of another file keeps the earlier threat")
+    expect(pending([report("/tmp", threat: false), bad]) == ["/tmp/bad"], "a clean folder scan keeps the threat, because it may have skipped the file")
+    expect(pending([report("/tmp/bad", threat: false), bad]).isEmpty, "a clean scan of the same file clears its threat")
+    var mixed = report("/tmp/other", threat: false)
+    mixed.targets = [URL(fileURLWithPath: "/tmp/other"), URL(fileURLWithPath: "/tmp/bad")]
+    mixed.coverage = ScanCoverage()
+    mixed.coverage?.recordUnreadable(UnreadableItem(path: "/tmp/bad", reason: .permission))
+    expect(pending([mixed, bad]) == ["/tmp/bad"], "a scan that was denied the file doesn't clear its threat")
+    expect(pending([bad, bad]).count == 1, "a file found twice is listed once")
+    expect(pending([report("/tmp/bad", threat: true, ignored: true), bad]).isEmpty, "ignoring the newest result is enough")
+    expect(pending([bad, report("/tmp/bad", threat: true, ignored: true)]).count == 1, "a later scan brings an ignored threat back")
+    expect(pending([bad], quarantined: ["/tmp/bad"]).isEmpty, "a quarantined file needs no decision")
+    expect(pending([bad], exists: false).isEmpty, "a deleted file needs no decision")
+}
+
+func checkDownloadFiles() {
+    for path in ["/d/a.zip.crdownload", "/d/a.zip.part", "/d/a.zip.download", "/d/a.zip.download/a.zip", "/d/A.CRDOWNLOAD"] {
+        expect(DownloadFiles.isPartial(path), "unfinished download: \(path)")
+    }
+    for path in ["/d/a.zip", "/d/download", "/d/part.txt", "/Users/x/Downloads/a.dmg"] {
+        expect(!DownloadFiles.isPartial(path), "finished download: \(path)")
+    }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try? Data("one".utf8).write(to: url)
+    let first = DownloadFiles.stamp(url.path)
+    expect(first?.size == 3 && first == DownloadFiles.stamp(url.path), "an unchanged file keeps its stamp")
+    try? Data("longer".utf8).write(to: url)
+    expect(first != DownloadFiles.stamp(url.path), "a changed file gets a new stamp")
+    expect(DownloadFiles.stamp(url.deletingLastPathComponent().path) == nil, "folders have no stamp")
+}
+
+func checkExclusionsAndTargets() {
     let home = "/Users/test"
     expect(ExclusionRule("/System").matches(path: "/System/Library/X", name: "X", home: home), "path prefix exclusion")
     expect(!ExclusionRule("/System").matches(path: "/SystemX", name: "SystemX", home: home), "prefix needs a separator")
@@ -845,12 +1007,90 @@ private func checkManagedConfiguration() {
     )
     let text = configuration.renderedConfiguration()
     expect(text.contains("LocalSocket /Users/test/Library/Application Support/ClamAV Studio/Engine/clamd.sock"), "private socket")
+    expect(text.contains("MaxFileSize 400M") && text.contains("MaxScanTime 120000"), "standard size limit")
+    var bigger = configuration
+    bigger.sizeLimit = .maximum
+    expect(bigger.renderedConfiguration().contains("MaxFileSize 2047M") && bigger.renderedConfiguration().contains("MaxScanTime 600000"), "maximum size limit")
+    func clamscan(_ profile: ScanProfile, _ limit: ScanSizeLimit?) -> [String] {
+        ScanOptions(profile: profile, sizeLimit: limit).clamscanArguments(target: URL(fileURLWithPath: "/x"))
+    }
+    expect(clamscan(.balanced, nil).contains("--max-filesize=100M"), "profile limit without a setting")
+    expect(clamscan(.balanced, .standard).contains("--max-filesize=400M"), "the setting raises a profile's limit")
+    expect(clamscan(.archives, .standard).contains("--max-filesize=1024M") && clamscan(.archives, .standard).contains("--max-scantime=300000"), "the setting never lowers a profile's limit")
+    expect(clamscan(.deep, .maximum).contains("--max-filesize=2047M") && clamscan(.deep, .maximum).contains("--max-scantime=600000"), "bigger files get more time")
     expect(text.contains("MaxThreads 8") && text.contains("Foreground yes"), "threads and foreground")
     let long = ManagedClamdConfiguration(
         directory: URL(fileURLWithPath: "/Users/" + String(repeating: "x", count: 90) + "/Engine"),
         databaseDirectory: URL(fileURLWithPath: "/db"), maxThreads: 1
     )
     expect(long.socketPath.hasPrefix("/tmp/clamav-studio-"), "long socket paths fall back to /tmp")
+}
+
+/// A tiny signature database keeps this quick: what matters is which files
+/// each engine agrees to read, and that Stop doesn't wait for a big one.
+private func checkSizeLimits() async throws {
+    guard ProcessInfo.processInfo.environment["CLAMAV_STUDIO_INTEGRATION"] == "1" else { return }
+    let installation = await ClamAVService().detectInstallation()
+    guard let clamd = installation.daemon, let clamscan = installation.scanner else { return }
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: "/private/tmp/cs-size-\(getpid())")
+    let files = root.appendingPathComponent("files"), database = root.appendingPathComponent("db")
+    for folder in [files, database] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+    defer { try? fm.removeItem(at: root) }
+    try "Test.Needle:0:*:4e4545444c455f434c414d5f53545544494f\n"
+        .write(to: database.appendingPathComponent("t.ndb"), atomically: true, encoding: .utf8)
+    // Sparse, so it takes no real disk space. The needle sits past 400 MB.
+    let big = files.appendingPathComponent("big.bin")
+    fm.createFile(atPath: big.path, contents: Data("data".utf8))
+    let handle = try FileHandle(forWritingTo: big)
+    try handle.truncate(atOffset: 600 << 20)
+    try handle.seek(toOffset: 550 << 20)
+    handle.write(Data("NEEDLE_CLAM_STUDIO".utf8))
+    try handle.close()
+
+    let scope = ScanScope(targets: [ScanTargetSpec(files)])
+    for (limit, expected) in [(ScanSizeLimit.standard, ScanOutcome.incomplete), (.large, .threatsFound)] {
+        let engine = ManagedClamdEngine(daemonExecutable: clamd, configuration: ManagedClamdConfiguration(
+            directory: root.appendingPathComponent(limit.rawValue), databaseDirectory: database, maxThreads: 2, sizeLimit: limit
+        ))
+        let fast = await ScanRunner().run(scope: scope, engine: .managed(engine, workers: 2), preset: .custom, recorder: ScanProgressRecorder())
+        expect(fast.outcome == expected, "engine with \(limit): \(fast.outcome) \(fast.failureReason)")
+        await engine.stop()
+        let slow = await ScanRunner().run(
+            scope: scope,
+            engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: database, sizeLimit: limit),
+            preset: .custom, recorder: ScanProgressRecorder()
+        )
+        expect(slow.outcome == expected, "clamscan with \(limit): \(slow.outcome)")
+    }
+}
+
+/// Stop while the engine is busy with one file, using a server that never answers.
+private func checkStopDuringFile() async throws {
+    let root = URL(fileURLWithPath: "/private/tmp/cs-stop-\(getpid())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("s").path
+    let server = socket(AF_UNIX, SOCK_STREAM, 0)
+    defer { close(server) }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let bound = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    expect(bound == 0 && listen(server, 4) == 0, "test server listens")
+
+    let fd = open("/etc/hosts", O_RDONLY)
+    defer { close(fd) }
+    let started = Date()
+    do {
+        _ = try ClamdClient(socketPath: path).scan(fileDescriptor: fd, isCancelled: { Date().timeIntervalSince(started) > 0.5 })
+        expect(false, "a stopped file has no verdict")
+    } catch {
+        expect(error is CancellationError, "Stop interrupts a file: \(error)")
+    }
+    expect(Date().timeIntervalSince(started) < 3, "Stop is quick")
 }
 
 /// Real ClamAV integration. Runs only with CLAMAV_STUDIO_INTEGRATION=1.
@@ -904,6 +1144,10 @@ private func checkEngineIntegration() async throws {
     let again = await ScanRunner().run(scope: scope, engine: .managed(engine, workers: 4), preset: .custom, recorder: ScanProgressRecorder())
     expect(again.malwareFindings.count == 1, "warm engine rescan")
     print("warm engine rescan: \(String(format: "%.2f", Date().timeIntervalSince(warm)))s")
+    let lockedOnly = ScanScope(targets: [ScanTargetSpec(root)], exclusions: [ExclusionRule("sub")])
+    let passed = await ScanRunner().run(scope: lockedOnly, engine: .managed(engine, workers: 4), preset: .custom, recorder: ScanProgressRecorder())
+    print("engine with denied files: \(passed.outcome.displayName) — \(passed.resultSummaryText)")
+    expect(passed.outcome == .noThreatsFound, "engine passes with denied files")
     await engine.stop()
 
     let fallback = await ScanRunner().run(
@@ -915,6 +1159,19 @@ private func checkEngineIntegration() async throws {
     print("clamscan fallback: \(fallback.outcome.displayName) — \(fallback.resultSummaryText)")
     expect(fallback.malwareFindings.count == 1, "clamscan file-list finds EICAR")
     expect(fallback.outcome == .threatsFound, "clamscan fallback outcome")
+
+    // The same folder without the threat: the locked folder alone must not spoil it.
+    try fm.removeItem(at: root.appendingPathComponent("sub/eicar.com"))
+    try "x".write(to: root.appendingPathComponent("locked.txt"), atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: root.appendingPathComponent("locked.txt").path)
+    let clean = await ScanRunner().run(
+        scope: scope,
+        engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: nil),
+        preset: .custom,
+        recorder: ScanProgressRecorder()
+    )
+    print("clamscan with denied files: \(clean.outcome.displayName) — \(clean.resultSummaryText)")
+    expect(clean.outcome == .noThreatsFound && clean.coverage?.deniedCount == 2, "clamscan passes with denied files")
 }
 
 checkCleanSummaryParsing()
@@ -944,6 +1201,11 @@ checkInjectedFindingsAreRejected()
 checkClamdVerdictParsing()
 checkUnreadableClassification()
 checkExclusionsAndTargets()
+try await checkScannerReadErrors()
+try await checkStopDuringFile()
+try await checkSizeLimits()
+checkThreatReview()
+checkDownloadFiles()
 try checkFileEnumerator()
 checkManagedConfiguration()
 try await checkEngineIntegration()

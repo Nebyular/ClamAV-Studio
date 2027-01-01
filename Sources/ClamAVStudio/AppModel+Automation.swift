@@ -41,12 +41,12 @@ extension AppModel {
         weekday: Int
     ) {
         if preset == .custom, target == nil {
-            fail("Choose a scan target before creating a schedule.")
+            fail("Choose a file or folder on the Scan page before adding this schedule.")
             return
         }
         let backend = preset == .custom ? resolvedBackend(effectiveBackend) : presetBackend()
         if let readinessIssue = scanReadinessIssue(for: backend) {
-            fail("Schedule cannot be created: \(readinessIssue)")
+            fail("Couldn't add the schedule. \(readinessIssue)")
             return
         }
 
@@ -65,7 +65,7 @@ extension AppModel {
         schedules.insert(schedule, at: 0)
         if persistSchedules() {
             refreshLaunchAgentStatus(for: schedule)
-            addActivity("Scheduled \(schedule.title): \(schedule.cadenceDescription.lowercased()).", level: .success)
+            addActivity("Scheduled \(schedule.title): \(schedule.cadenceDescription).", level: .success)
         }
     }
 
@@ -98,7 +98,7 @@ extension AppModel {
             _ = persistSchedules()
         }
         guard let kind else {
-            addActivity("Automatic check turned off.", level: .note)
+            addActivity("Turned off automatic scans.", level: .note)
             return
         }
         addSchedule(preset: .quick, target: nil, kind: kind, intervalMinutes: 24 * 60, hour: hour, minute: minute, weekday: weekday)
@@ -119,7 +119,7 @@ extension AppModel {
         if launchAgentStatus(for: updated)?.isInstalled == true {
             installLaunchAgent(for: updated, confirmFirst: false)
         }
-        addActivity("Updated schedule for \(updated.title): \(updated.cadenceDescription.lowercased()).", level: .success)
+        addActivity("Updated schedule for \(updated.title): \(updated.cadenceDescription).", level: .success)
     }
 
     func runScheduleNow(_ schedule: ScanSchedule) {
@@ -154,13 +154,13 @@ extension AppModel {
         }
         if let reason = backgroundDeferralReason {
             // Try again on the next check instead of running now.
-            persistenceStatus = "Scheduled scan postponed: \(reason)."
+            persistenceStatus = "Scheduled scan is waiting because \(reason)."
             return
         }
         let backend = schedule.effectivePreset == .custom ? resolvedBackend(schedule.backend) : presetBackend()
         if let readinessIssue = scanReadinessIssue(for: backend) {
             markScheduleRun(schedule.id)
-            addActivity("Skipped scheduled scan for \(schedule.title): \(readinessIssue)", level: .warning)
+            addActivity("Skipped the scheduled scan of \(schedule.title). \(readinessIssue)", level: .warning)
             return
         }
         startScheduledScan(schedule, priority: .background)
@@ -180,7 +180,9 @@ extension AppModel {
             includeMediaLibraries: includeMediaLibraries,
             pauseOnBattery: pauseBackgroundScansOnBattery,
             userExclusions: userExclusions,
-            engineSocketPath: engineSocketPath
+            engineSocketPath: engineSocketPath,
+            sizeLimit: scanSizeLimit,
+            warnsAboutLargeFiles: warnsAboutLargeFiles
         )
     }
 
@@ -192,21 +194,22 @@ extension AppModel {
         let bundlePath = Bundle.main.bundleURL.path
         let userApplications = homeURL.appendingPathComponent("Applications").path + "/"
         guard bundlePath.hasPrefix("/Applications/") || bundlePath.hasPrefix(userApplications) else {
-            fail("Move ClamAV Studio to Applications before installing a background schedule. This keeps the schedule working after a disk image is ejected.")
+            fail("Move ClamAV Studio to your Applications folder first. Background schedules stop working if the app moves.")
             return
         }
         guard let cliExecutable = cliExecutableURL() else {
-            fail("ClamAVStudioCLI was not found. Build the app bundle with Scripts/build-app.sh first.")
+            fail("This copy of ClamAV Studio is missing the part that runs background scans (ClamAVStudioCLI). If you built it yourself, use Scripts/build-app.sh.")
             return
         }
         let backend = schedule.effectivePreset == .custom ? resolvedBackend(schedule.backend) : presetBackend()
         if let readinessIssue = scanReadinessIssue(for: backend) {
-            fail("Background agent cannot be installed: \(readinessIssue)")
+            fail("Couldn't set up the background schedule. \(readinessIssue)")
             return
         }
         if confirmFirst {
             guard confirm(
-                title: "Run This Schedule in the Background?",
+                title: "Run this schedule in the background?",
+                button: "Run in Background",
                 message: "macOS will run this scan even when ClamAV Studio is closed. Protected folders may need Full Disk Access."
             ) else {
                 return
@@ -231,14 +234,14 @@ extension AppModel {
             )
             if schedule.isEnabled {
                 try launchAgentManager.load(schedule: schedule)
-                addActivity("Background schedule ready for \(schedule.title).", level: .success)
+                addActivity("\(schedule.title) will now run in the background.", level: .success)
             } else {
-                addActivity("Installed a paused background schedule for \(schedule.title).", level: .success)
+                addActivity("\(schedule.title) is set to run in the background, but it's paused.", level: .success)
             }
             defaults.set(backgroundAgentSignature, forKey: "backgroundAgentSignature")
             refreshLaunchAgentStatus(for: schedule)
         } catch {
-            fail("Could not install the background schedule: \(error.localizedDescription)")
+            fail("Couldn't set up the background schedule: \(error.localizedDescription)")
         }
     }
 
@@ -246,6 +249,7 @@ extension AppModel {
         let options = backgroundScanOptions
         let parts = [
             String(options.skipCloudOnlyFiles), String(options.includeMediaLibraries), String(options.pauseOnBattery),
+            options.sizeLimit.rawValue, String(options.warnsAboutLargeFiles),
             options.userExclusions.map(\.pattern).joined(separator: "|"),
             String(notificationIsEnabled(.scanCompleted)), String(notificationIsEnabled(.malware)), String(notificationIsEnabled(.failure)),
             installation.scanner?.path ?? "", installation.signatureDatabase?.path ?? "", yaraRulesPath
@@ -266,7 +270,7 @@ extension AppModel {
         for schedule in installed {
             installLaunchAgent(for: schedule, confirmFirst: false)
         }
-        addActivity("Updated \(installed.count) background schedule(s) with the new settings.", level: .note)
+        addActivity("Applied the new settings to \(counted(installed.count, "background schedule")).", level: .note)
     }
 
     func refreshLaunchAgentStatus(for schedule: ScanSchedule) {
@@ -318,12 +322,12 @@ extension AppModel {
 
         guard let target = scanTarget else {
             folderWatchEnabled = false
-            fail("Choose a scan target before turning on Folder Watch.")
+            fail("Choose a folder on the Scan page before turning on Folder Watch.")
             return
         }
         if let readinessIssue = scanReadinessIssue(for: presetBackend()) {
             folderWatchEnabled = false
-            fail("Folder Watch cannot start: \(readinessIssue)")
+            fail("Couldn't start Folder Watch. \(readinessIssue)")
             return
         }
 
@@ -336,13 +340,13 @@ extension AppModel {
             try watcher.start()
             folderWatcher = watcher
             watchedURL = target
-            folderWatchStatus = "Watching \(target.lastPathComponent). Only changed files are scanned."
+            folderWatchStatus = "Watching \(target.lastPathComponent)"
             addActivity("Folder Watch turned on for \(target.lastPathComponent).", level: .success)
             engineIdleTask?.cancel()
         } catch {
             folderWatchEnabled = false
-            folderWatchStatus = "Could not start: \(error.localizedDescription)"
-            fail("Could not watch \(target.lastPathComponent): \(error.localizedDescription)")
+            folderWatchStatus = "Couldn't start: \(error.localizedDescription)"
+            fail("Couldn't watch \(target.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
@@ -379,7 +383,7 @@ extension AppModel {
         guard !relevant.isEmpty else { return }
         folderWatchPendingPaths.formUnion(relevant)
         folderWatchHasPendingChanges = true
-        folderWatchStatus = "Changes detected. Waiting for files to finish writing…"
+        folderWatchStatus = "Files changed. Waiting for them to finish saving…"
         folderWatchDebounceTask?.cancel()
         folderWatchDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -391,14 +395,14 @@ extension AppModel {
     func flushFolderWatch() {
         guard folderWatchEnabled, let root = watchedURL else { return }
         if let reason = backgroundDeferralReason {
-            folderWatchStatus = "Paused: \(reason). Changes will be scanned later."
+            folderWatchStatus = "Waiting because \(reason)."
             return
         }
         let files = Self.existingRegularFiles(Array(folderWatchPendingPaths))
         folderWatchPendingPaths.removeAll()
         folderWatchHasPendingChanges = false
         guard !files.isEmpty else {
-            folderWatchStatus = "Watching \(root.lastPathComponent). Only changed files are scanned."
+            folderWatchStatus = "Watching \(root.lastPathComponent)"
             return
         }
 
@@ -407,21 +411,26 @@ extension AppModel {
             if workState.isBusy {
                 folderWatchPendingPaths.insert(root.path)
                 folderWatchHasPendingChanges = true
-                folderWatchStatus = "Changes queued until the current task finishes."
+                folderWatchStatus = "Files changed. They'll be checked when the current task finishes."
                 return
             }
-            folderWatchStatus = "Many files changed. Scanning \(root.lastPathComponent)…"
+            folderWatchStatus = "A lot of files changed, so checking all of \(root.lastPathComponent)…"
             startScan(target: root, source: "Folder Watch", backendOverride: presetBackend(), recursive: true, priority: .background)
             return
         }
 
-        folderWatchStatus = "Scanning \(files.count) changed file(s)…"
+        folderWatchStatus = "Checking \(counted(files.count, "changed file"))…"
         runQuietScan(paths: files, source: "Folder Watch") { [weak self] report in
             guard let self, self.folderWatchEnabled else { return }
             let time = Date().formatted(date: .omitted, time: .shortened)
-            self.folderWatchStatus = report.outcome == .threatsFound
-                ? "Threat found at \(time). See History."
-                : "Last checked \(files.count) file(s) at \(time): no threats."
+            switch report.outcome {
+            case .threatsFound:
+                self.folderWatchStatus = "Found a threat at \(time)."
+            case .noThreatsFound:
+                self.folderWatchStatus = "Checked \(counted(files.count, "file")) at \(time). No threats found."
+            case .incomplete, .failed, .cancelled:
+                self.folderWatchStatus = "Couldn't fully check \(counted(files.count, "changed file")) at \(time)."
+            }
         }
     }
 
@@ -467,7 +476,7 @@ extension AppModel {
     func startDownloadsGuard() {
         stopDownloadsGuard()
         guard scanReadinessIssue(for: presetBackend()) == nil else {
-            downloadsGuardStatus = "Waiting for ClamAV to be ready."
+            downloadsGuardStatus = "Waiting for ClamAV to be ready"
             return
         }
         var watchers: [FolderWatcher] = []
@@ -481,13 +490,13 @@ extension AppModel {
                 try watcher.start()
                 watchers.append(watcher)
             } catch {
-                addActivity("Downloads guard could not watch \(folder.lastPathComponent): \(error.localizedDescription)", level: .warning)
+                addActivity("Couldn't watch for new downloads in \(folder.lastPathComponent): \(error.localizedDescription)", level: .warning)
             }
         }
         downloadsWatchers = watchers
         downloadsGuardStatus = watchers.isEmpty
-            ? "Could not watch the Downloads folder."
-            : "On. New downloads are checked automatically."
+            ? "Couldn't watch the Downloads folder."
+            : Self.downloadsGuardOnText
         engineIdleTask?.cancel()
         // Load the engine now so the first download is checked instantly.
         if let engine = managedEngineInstance() {
@@ -495,46 +504,79 @@ extension AppModel {
         }
     }
 
+    static let downloadsGuardOnText = "On. New files are checked once they finish downloading."
+
     func stopDownloadsGuard() {
         downloadsDebounceTask?.cancel()
         downloadsDebounceTask = nil
         downloadsWatchers.forEach { $0.stop() }
         downloadsWatchers = []
         downloadsPendingPaths.removeAll()
+        checkedDownloads.removeAll()
         downloadsGuardStatus = "Off"
     }
 
-    static let partialDownloadExtensions: Set<String> = ["crdownload", "download", "part", "partial", "opdownload", "tmp"]
-
+    /// Browsers write to a temporary name and rename it when the download is
+    /// done, so the finished file arrives here as its own change.
     func downloadsReceived(_ paths: [String]) {
-        let candidates = paths.filter { path in
-            let ext = (path as NSString).pathExtension.lowercased()
-            return !Self.partialDownloadExtensions.contains(ext) && !isOwnWrite(path)
-        }
+        let candidates = paths.filter { !DownloadFiles.isPartial($0) && !isOwnWrite($0) }
         guard !candidates.isEmpty else { return }
         downloadsPendingPaths.formUnion(candidates)
-        downloadsDebounceTask?.cancel()
+        scheduleDownloadsFlush()
+    }
+
+    private func scheduleDownloadsFlush() {
+        // Not restarted by later events, so a busy folder can't postpone it forever.
+        guard downloadsDebounceTask == nil else { return }
+        let before = downloadStamps(downloadsPendingPaths)
         downloadsDebounceTask = Task { [weak self] in
-            // Let the download finish writing before it is opened.
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
-            self?.flushDownloadsGuard()
+            self?.flushDownloadsGuard(comparedTo: before)
         }
     }
 
-    func flushDownloadsGuard() {
+    private func downloadStamps(_ paths: Set<String>) -> [String: DownloadFiles.Stamp] {
+        paths.reduce(into: [:]) { $0[$1] = DownloadFiles.stamp($1) }
+    }
+
+    /// Checks files that haven't changed since `before`; the rest wait another round.
+    func flushDownloadsGuard(comparedTo before: [String: DownloadFiles.Stamp] = [:]) {
         downloadsDebounceTask = nil
-        let files = Self.existingRegularFiles(Array(downloadsPendingPaths)).filter(Self.isNewDownload)
-        downloadsPendingPaths.removeAll()
+        let now = downloadStamps(downloadsPendingPaths)
+        let settled = now.filter { before[$0.key] == $0.value }
+        downloadsPendingPaths = Set(now.keys).subtracting(settled.keys)
+        if !downloadsPendingPaths.isEmpty {
+            scheduleDownloadsFlush()
+        }
+
+        // Empty files are placeholders some browsers leave under the final name.
+        let files = settled
+            .filter { $0.value.size > 0 && checkedDownloads[$0.key] != $0.value && Self.isNewDownload($0.key) }
         guard !files.isEmpty else { return }
-        let names = files.count == 1 ? URL(fileURLWithPath: files[0]).lastPathComponent : "\(files.count) new files"
-        downloadsGuardStatus = "Checking \(names)…"
-        runQuietScan(paths: files, source: "Downloads guard") { [weak self] report in
+        let usesFastEngine = managedEngineInstance() != nil
+        if !usesFastEngine, workState.isBusy {
+            // Without the fast engine only one scan can run. runPendingWatchWork retries.
+            downloadsPendingPaths.formUnion(files.keys)
+            return
+        }
+        let paths = files.keys.sorted()
+        let names = paths.count == 1 ? URL(fileURLWithPath: paths[0]).lastPathComponent : "\(paths.count) new files"
+        downloadsGuardStatus = usesFastEngine ? "Checking \(names)…" : Self.downloadsGuardOnText
+        runQuietScan(paths: paths, source: "New downloads") { [weak self] report in
             guard let self else { return }
             let time = Date().formatted(date: .omitted, time: .shortened)
-            self.downloadsGuardStatus = report.outcome == .threatsFound
-                ? "Threat found in \(names) at \(time)."
-                : "Checked \(names) at \(time): no threats."
+            switch report.outcome {
+            case .threatsFound:
+                self.downloadsGuardStatus = "Found a threat in \(names) at \(time)."
+            case .noThreatsFound:
+                if self.checkedDownloads.count > 2_000 { self.checkedDownloads.removeAll() }
+                let skipped = Set(report.coverage?.unreadable.map(\.path) ?? [])
+                self.checkedDownloads.merge(files.filter { !skipped.contains($0.key) }) { $1 }
+                self.downloadsGuardStatus = "Checked \(names) at \(time). No threats found."
+            case .incomplete, .failed, .cancelled:
+                self.downloadsGuardStatus = "Couldn't fully check \(names) at \(time)."
+            }
         }
     }
 

@@ -149,7 +149,7 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
         case .interval:
             return "Every \(Self.intervalText(minutes: intervalMinutes))"
         case .daily:
-            return "Daily at \(timeText)"
+            return "Every day at \(timeText)"
         case .weekly:
             let symbols = Calendar.current.weekdaySymbols
             let index = max(1, min(7, weekday ?? 2)) - 1

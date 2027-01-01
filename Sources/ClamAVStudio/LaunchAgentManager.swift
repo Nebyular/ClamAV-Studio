@@ -94,7 +94,7 @@ struct LaunchAgentManager {
     func load(schedule: ScanSchedule) throws {
         let status = try status(for: schedule)
         guard status.isInstalled else {
-            throw ClamAVError.commandFailed("The background schedule is not installed.")
+            throw ClamAVError.commandFailed("This schedule isn't set to run in the background.")
         }
         if status.isLoaded {
             try unload(schedule: schedule)
@@ -171,6 +171,8 @@ struct LaunchAgentManager {
         arguments.append(contentsOf: ["--skip-cloud", backgroundOptions.skipCloudOnlyFiles ? "true" : "false"])
         arguments.append(contentsOf: ["--include-media", backgroundOptions.includeMediaLibraries ? "true" : "false"])
         arguments.append(contentsOf: ["--pause-on-battery", backgroundOptions.pauseOnBattery ? "true" : "false"])
+        arguments.append(contentsOf: ["--size-limit", backgroundOptions.sizeLimit.rawValue])
+        arguments.append(contentsOf: ["--warn-large-files", backgroundOptions.warnsAboutLargeFiles ? "true" : "false"])
         if let engineSocket = backgroundOptions.engineSocketPath {
             arguments.append(contentsOf: ["--engine-socket", engineSocket])
         }
@@ -247,4 +249,6 @@ struct BackgroundScanOptions: Equatable {
     /// The app's engine socket. When the app is running with its engine loaded,
     /// the background scan uses it instead of starting clamscan.
     var engineSocketPath: String?
+    var sizeLimit = ScanSizeLimit.standard
+    var warnsAboutLargeFiles = false
 }

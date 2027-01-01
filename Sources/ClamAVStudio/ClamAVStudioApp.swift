@@ -1,4 +1,5 @@
 import AppKit
+import ClamAVCore
 import SwiftUI
 
 /// Receives files from the Dock icon, Finder's "Open With" and the Services
@@ -86,7 +87,7 @@ struct ClamAVStudioApp: App {
         Window("ClamAV Studio", id: "main") {
             RootView()
                 .environmentObject(model)
-                .frame(minWidth: 760, minHeight: 560)
+                .frame(minWidth: model.interfaceMode == .simple ? 660 : 820, minHeight: 540)
                 .onAppear { appDelegate.attach(model) }
         }
         .windowStyle(.titleBar)
@@ -95,12 +96,12 @@ struct ClamAVStudioApp: App {
             SidebarCommands()
 
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates...") {
+                Button("Check for Updates…") {
                     model.checkForAppUpdate()
                 }
                 .disabled(!model.canCheckForAppUpdates)
 
-                Button("Open GitHub Releases") {
+                Button("See All Releases") {
                     model.openAppUpdateReleasePage()
                 }
                 .disabled(model.appUpdateReleaseURLToOpen == nil)
@@ -156,7 +157,7 @@ private struct ScanMenuCommands: View {
             .keyboardShortcut("o", modifiers: [.command])
             .disabled(!model.canStartQuickScan)
 
-        Menu("Recent Targets") {
+        Menu("Scan Recent") {
             ForEach(model.recentTargets, id: \.path) { url in
                 Button(url.lastPathComponent) { model.scanItems([url], source: "Manual") }
             }
@@ -173,13 +174,13 @@ private struct ScanMenuCommands: View {
         Divider()
 
         if model.interfaceMode == .advanced {
-            Button("Choose Scan Target...") {
+            Button("Choose What to Scan…") {
                 model.chooseScanTarget()
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
             .disabled(model.workState.isBusy)
 
-            Button("Scan Selected Target") {
+            Button("Start Custom Scan") {
                 model.startScan()
             }
             .keyboardShortcut("r", modifiers: [.command])
@@ -194,7 +195,7 @@ private struct ScanMenuCommands: View {
 
         Divider()
 
-        Button("Refresh ClamAV Status") {
+        Button("Check ClamAV Again") {
             model.refreshInstallation()
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -287,6 +288,13 @@ private struct MenuBarContent: View {
             .disabled(!model.canStartQuickScan)
             Button("Full Scan") { model.startFullScan() }
                 .disabled(!model.canStartQuickScan)
+            if !model.pendingThreats.isEmpty {
+                Button("Review \(counted(model.pendingThreats.count, "Threat"))…") {
+                    model.selection = .overview
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
             if let report = model.latestReport {
                 Text("Last scan: \(report.outcome.displayName.lowercased()), \(report.endedAt.formatted(.relative(presentation: .named)))")
             }
@@ -303,7 +311,7 @@ private struct MenuBarContent: View {
 
         Divider()
 
-        Button("Check for Updates...") {
+        Button("Check for Updates…") {
             model.checkForAppUpdate()
         }
         .disabled(!model.canCheckForAppUpdates)

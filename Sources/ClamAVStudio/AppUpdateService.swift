@@ -34,7 +34,7 @@ struct AppUpdateService {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw ClamAVError.commandFailed("GitHub did not return an HTTP response.")
+            throw ClamAVError.commandFailed("GitHub didn't send a valid response.")
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw ClamAVError.commandFailed(
@@ -77,13 +77,13 @@ struct AppUpdateService {
         let (temporaryURL, response) = try await URLSession.shared.download(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               (200..<300).contains(httpResponse.statusCode) else {
-            throw ClamAVError.commandFailed("The update download did not complete successfully.")
+            throw ClamAVError.commandFailed("The update didn't finish downloading.")
         }
 
         let attributes = try FileManager.default.attributesOfItem(atPath: temporaryURL.path)
         let downloadedSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
         if asset.byteCount > 0, downloadedSize != asset.byteCount {
-            throw ClamAVError.commandFailed("The downloaded update size did not match GitHub.")
+            throw ClamAVError.commandFailed("The downloaded update isn't the size GitHub says it should be.")
         }
 
         if let digest = asset.digest, !digest.isEmpty {
@@ -97,7 +97,7 @@ struct AppUpdateService {
             }
         } else {
             throw ClamAVError.commandFailed(
-                "GitHub did not provide a SHA-256 digest, so the update was not opened."
+                "GitHub didn't provide a checksum, so the update wasn't opened."
             )
         }
 

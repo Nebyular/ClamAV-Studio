@@ -57,9 +57,9 @@ struct AppStorageStore {
         if fileManager.fileExists(atPath: legacy.path) {
             do {
                 let count = try reportStore.migrateLegacyHistoryIfNeeded(from: legacy)
-                migrationWarning = "Migrated \(count) legacy scan report(s) into the responsive history store."
+                migrationWarning = "Moved \(counted(count, "older scan report")) into the new History."
             } catch {
-                migrationWarning = "Legacy scan history could not be migrated: \(error.localizedDescription)"
+                migrationWarning = "Couldn't bring over older scan history: \(error.localizedDescription)"
             }
         }
 

@@ -37,7 +37,8 @@ extension AppModel {
         }
 
         guard confirm(
-            title: "Move to Quarantine?",
+            title: "Move this file to quarantine?",
+            button: "Quarantine",
             message: advancedOptionsEnabled
                 ? "Move \(sourceURL.lastPathComponent) into locked ClamAV Studio storage. Its SHA-256 checksum and original location are recorded, and it is made non-executable."
                 : "\(sourceURL.lastPathComponent) will be moved somewhere safe where it can't run. You can restore it later if you need to."
@@ -46,7 +47,7 @@ extension AppModel {
         }
 
         if let error = quarantineWithoutConfirmation(finding) {
-            fail("Could not quarantine \(sourceURL.lastPathComponent): \(error)")
+            fail("Couldn't quarantine \(sourceURL.lastPathComponent): \(error)")
         }
     }
 
@@ -57,8 +58,9 @@ extension AppModel {
         }
         guard !pending.isEmpty else { return }
         guard confirm(
-            title: "Move \(pending.count) Item(s) to Quarantine?",
-            message: "Each detected file is moved somewhere safe where it can't run. You can restore any of them later."
+            title: "Move \(counted(pending.count, "file")) to quarantine?",
+            button: "Quarantine",
+            message: "They'll be moved somewhere they can't run. You can restore them later."
         ) else {
             return
         }
@@ -73,13 +75,13 @@ extension AppModel {
         if moved > 0 {
             notify(
                 event: .malware,
-                title: "Items Quarantined",
-                body: "\(moved) item(s) were moved to quarantine.",
+                title: "Files quarantined",
+                body: "Moved \(counted(moved, "file")) to quarantine.",
                 route: .quarantine
             )
         }
         if !failures.isEmpty {
-            fail("Some items could not be quarantined:\n" + failures.joined(separator: "\n"))
+            fail("Some files couldn't be quarantined:\n" + failures.joined(separator: "\n"))
         }
     }
 
@@ -105,8 +107,8 @@ extension AppModel {
             if notifyEach {
                 notify(
                     event: .malware,
-                    title: "Item Quarantined",
-                    body: "\(sourceURL.lastPathComponent) was moved to quarantine.",
+                    title: "File quarantined",
+                    body: "Moved \(sourceURL.lastPathComponent) to quarantine.",
                     route: .quarantine
                 )
             }
@@ -123,12 +125,13 @@ extension AppModel {
         guard checkRestorable(item) else { return }
         let destination = item.originalURL
         if fileManager.fileExists(atPath: destination.path) {
-            fail("A file named \(destination.lastPathComponent) already exists where this was found. Use Restore As… to choose another name.")
+            fail("There's already a file called \(destination.lastPathComponent) in that folder. Move or rename it, then try again.")
             return
         }
         guard confirm(
             title: "Restore \(destination.lastPathComponent)?",
-            message: "It will be put back in \(destination.deletingLastPathComponent().path). Only restore a file when you know why it was detected. macOS will check it again before it can run."
+            button: "Restore",
+            message: "It will be put back in \(destination.deletingLastPathComponent().path). Only do this if you're sure the file is safe. macOS will check it again before it can run."
         ) else {
             return
         }
@@ -151,8 +154,9 @@ extension AppModel {
             ? " This older record has no saved checksum, so scan it again after restoring."
             : " Its SHA-256 checksum has been verified."
         guard confirm(
-            title: "Restore Item?",
-            message: "Restore \(item.originalURL.lastPathComponent) to \(destination.path)?\(verificationDetail) Only restore a file when you understand why it was detected."
+            title: "Restore this file?",
+            button: "Restore",
+            message: "Restore \(item.originalURL.lastPathComponent) to \(destination.path)?\(verificationDetail) Only do this if you're sure the file is safe."
         ) else {
             return
         }
@@ -165,10 +169,10 @@ extension AppModel {
         switch integrity {
         case .missing:
             removeQuarantineRecord(item)
-            fail("The quarantined file was not found, so its record was removed.")
+            fail("That file is no longer in quarantine, so it's been taken off the list.")
             return false
         case .changed:
-            fail("This quarantined item failed its checksum check and cannot be restored.")
+            fail("This file changed while it was in quarantine, so it can't be restored.")
             return false
         case .verified, .legacyUnverified:
             return true
@@ -188,7 +192,7 @@ extension AppModel {
             quarantineIntegrityCache.removeValue(forKey: item.id)
             addActivity("Restored \(item.originalURL.lastPathComponent) to \(destination.path).", level: .warning)
         } catch {
-            fail("Could not restore item: \(error.localizedDescription)")
+            fail("Couldn't restore the file: \(error.localizedDescription)")
         }
     }
 
@@ -196,13 +200,14 @@ extension AppModel {
 
     func deletePermanently(_ item: QuarantineItem) {
         guard confirm(
-            title: "Delete Permanently?",
-            message: "Delete \(item.originalURL.lastPathComponent) for good. This cannot be undone."
+            title: "Delete this file?",
+            button: "Delete",
+            message: "\(item.originalURL.lastPathComponent) will be deleted for good. You can't undo this."
         ) else {
             return
         }
         if let error = deleteQuarantined(item) {
-            fail("Could not delete quarantined item: \(error)")
+            fail("Couldn't delete the file: \(error)")
         }
     }
 
@@ -210,20 +215,21 @@ extension AppModel {
         let items = quarantineItems
         guard !items.isEmpty else { return }
         guard confirm(
-            title: "Delete All \(items.count) Quarantined Item(s)?",
-            message: "Every file in quarantine will be deleted for good. This cannot be undone."
+            title: "Delete everything in quarantine?",
+            button: "Delete All",
+            message: "\(counted(items.count, "file")) will be deleted for good. You can't undo this."
         ) else {
             return
         }
         let failures = items.compactMap { item in deleteQuarantined(item).map { "\(item.originalURL.lastPathComponent): \($0)" } }
         if !failures.isEmpty {
-            fail("Some items could not be deleted:\n" + failures.joined(separator: "\n"))
+            fail("Some files couldn't be deleted:\n" + failures.joined(separator: "\n"))
         }
     }
 
     private func deleteQuarantined(_ item: QuarantineItem) -> String? {
         do {
-            guard removeQuarantineRecord(item) else { return "The quarantine list could not be saved." }
+            guard removeQuarantineRecord(item) else { return "The quarantine list couldn't be saved." }
             do {
                 try quarantineManager.delete(item)
             } catch {
@@ -232,7 +238,7 @@ extension AppModel {
                 throw error
             }
             quarantineIntegrityCache.removeValue(forKey: item.id)
-            addActivity("Deleted quarantined item \(item.originalURL.lastPathComponent).", level: .warning)
+            addActivity("Deleted from quarantine: \(item.originalURL.lastPathComponent).", level: .warning)
             return nil
         } catch {
             return error.localizedDescription
@@ -243,8 +249,9 @@ extension AppModel {
 
     func deleteReport(_ report: ScanReport) {
         guard confirm(
-            title: "Delete This Scan Report?",
-            message: "Remove the \(report.displayTitle) report from \(report.endedAt.formatted(date: .abbreviated, time: .shortened)). Quarantined files are not affected."
+            title: "Delete this scan from History?",
+            button: "Delete",
+            message: "\(report.displayTitle), \(report.endedAt.formatted(date: .abbreviated, time: .shortened)). Quarantined files stay where they are."
         ) else {
             return
         }
@@ -252,9 +259,9 @@ extension AppModel {
         do {
             try storage.deleteReport(id: report.id)
             reports.removeAll { $0.id == report.id }
-            addActivity("Deleted the \(report.displayTitle) report.", level: .note)
+            addActivity("Deleted \(report.displayTitle) from History.", level: .note)
         } catch {
-            fail("Could not delete the report: \(error.localizedDescription)")
+            fail("Couldn't delete the scan: \(error.localizedDescription)")
         }
     }
 

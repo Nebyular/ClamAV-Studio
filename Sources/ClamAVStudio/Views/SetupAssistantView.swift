@@ -15,7 +15,7 @@ struct SetupAssistantPanel: View {
                         .frame(width: compact ? 38 : 48, height: compact ? 38 : 48)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(model.setupNeedsAttention ? "Setup Needs Attention" : "Setup Complete")
+                        Text(model.setupNeedsAttention ? "Finish setting up" : "Ready to scan")
                             .font(compact ? .title3.weight(.semibold) : .title.weight(.semibold))
 
                         HStack(spacing: 10) {
@@ -33,12 +33,13 @@ struct SetupAssistantPanel: View {
                     Button {
                         model.refreshInstallation()
                     } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+                        Label("Check Again", systemImage: "arrow.clockwise")
                     }
                     .disabled(model.workState.isBusy)
-                    .help("Check ClamAV, definitions, daemon status, and the selected target again.")
+                    .help("Look for ClamAV again")
 
-                    if model.setupNeedsAttention {
+                    // First run has this button at the bottom of its sheet.
+                    if compact, model.setupNeedsAttention {
                         Button {
                             model.runSetupAssistant()
                         } label: {
@@ -46,7 +47,7 @@ struct SetupAssistantPanel: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.setupPrimaryActionEnabled)
-                        .help("Run the next recommended setup action.")
+                        .help("Do the next step")
                     }
                 }
 
@@ -61,45 +62,8 @@ struct SetupAssistantPanel: View {
                         }
                     }
                 }
-
-                Divider()
-
-                HStack(spacing: 12) {
-                    Image(systemName: model.fullDiskAccessState == .granted ? "checkmark.circle.fill" : "lock.shield")
-                        .foregroundStyle(model.fullDiskAccessState == .granted ? .green : .secondary)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Protected files")
-                            .font(.headline)
-                        Text(model.fullDiskAccessState.detail)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 12)
-                    Button {
-                        model.checkFullDiskAccess()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("Check Full Disk Access again")
-                    if model.fullDiskAccessState != .granted {
-                        Button {
-                            model.openFullDiskAccessSettings()
-                        } label: {
-                            Label("Open Settings", systemImage: "gearshape")
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
             }
             .padding(.vertical, 4)
-        } label: {
-            FieldLabel(
-                "Setup Assistant",
-                helpTitle: "Setup Assistant",
-                helpMessage: "This checks the pieces needed for a safe scan: the scanner app, updater, definitions, optional daemon mode, and the target you want to scan."
-            )
         }
     }
 }
@@ -166,23 +130,19 @@ private struct SetupStepRow: View {
             return "arrow.triangle.2.circlepath"
         case .daemon:
             return "wrench.and.screwdriver"
-        case .target:
-            return "folder.badge.plus"
         }
     }
 
     private var actionHelp: String {
         switch step.id {
         case .scanner:
-            return "Install ClamAV or open the official Homebrew setup guide."
+            return "Install ClamAV, or open the Homebrew guide"
         case .updater:
-            return "Choose the freshclam updater if automatic detection missed it."
+            return "Choose freshclam if ClamAV Studio couldn't find it"
         case .definitions:
-            return "Download or refresh ClamAV malware definitions."
+            return "Download the latest definitions"
         case .daemon:
-            return "Prepare daemon mode so clamdscan can talk to clamd."
-        case .target:
-            return "Choose the file or folder to scan."
+            return "Set up clamd so clamdscan can use it"
         }
     }
 
@@ -196,8 +156,6 @@ private struct SetupStepRow: View {
             model.updateDefinitions()
         case .daemon:
             model.setupDaemon()
-        case .target:
-            model.chooseScanTarget()
         }
     }
 }

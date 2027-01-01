@@ -1,38 +1,37 @@
 import SwiftUI
 
+/// Simple shows two tabs. Advanced adds scanning, engine and diagnostics.
 struct SettingsContainerView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
         TabView {
-            SettingsView()
-                .tabItem {
-                    Label("General", systemImage: "gearshape")
-                }
+            GeneralSettingsView()
+                .tabItem { Label("General", systemImage: "gearshape") }
 
-            EngineUpdateView()
-                .tabItem {
-                    Label("Engine", systemImage: "arrow.down.app")
-                }
+            if model.interfaceMode == .advanced {
+                ScanningSettingsView()
+                    .tabItem { Label("Scanning", systemImage: "magnifyingglass") }
+            }
 
-            DiagnosticsView()
-                .tabItem {
-                    Label("Diagnostics", systemImage: "stethoscope")
-                }
+            NotificationSettingsView()
+                .tabItem { Label("Notifications", systemImage: "bell.badge") }
 
-            ActivityView()
-                .tabItem {
-                    Label("Activity", systemImage: "list.bullet.rectangle")
-                }
+            if model.interfaceMode == .advanced {
+                EngineSettingsView()
+                    .tabItem { Label("Engine", systemImage: "shippingbox") }
+
+                DiagnosticsView()
+                    .tabItem { Label("Diagnostics", systemImage: "stethoscope") }
+            }
         }
-        .environmentObject(model)
         .safeAreaInset(edge: .top, spacing: 0) {
-            // Failures from Engine, Diagnostics and other Settings actions
-            // must be visible here too; the main window may be closed.
+            // Failures from Settings actions must be visible here too; the
+            // main window may be closed.
             if let message = model.operationError {
                 OperationFailureBanner(message: message, dismissAction: model.dismissFailure)
             }
         }
-        .frame(minWidth: 680, minHeight: 600)
+        .frame(minWidth: 620, minHeight: 520)
     }
 }

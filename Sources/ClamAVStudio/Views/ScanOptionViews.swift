@@ -1,46 +1,6 @@
 import ClamAVCore
 import SwiftUI
 
-struct ScanProfileDetail: View {
-    var profile: ScanProfile
-    var backend: ScanBackend
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(profile.plainLanguageSummary(for: backend))
-                    .font(.subheadline.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(profile.userCaution(for: backend))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var icon: String {
-        switch profile {
-        case .balanced:
-            return "gauge.medium"
-        case .deep:
-            return "magnifyingglass.circle"
-        case .archives:
-            return "archivebox"
-        case .multiscan:
-            return "square.stack.3d.up"
-        }
-    }
-}
-
 struct DaemonReadinessView: View {
     @EnvironmentObject private var model: AppModel
 
@@ -53,16 +13,10 @@ struct DaemonReadinessView: View {
                     .frame(width: 22)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(title)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HelpButton(
-                            title: "ClamAV Daemon",
-                            message: "Daemon mode keeps ClamAV running in the background. It can be quicker for repeat scans, but it needs a working clamd configuration first."
-                        )
-                    }
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Text(detail)
                         .font(.caption)
@@ -72,7 +26,7 @@ struct DaemonReadinessView: View {
                         .textSelection(.enabled)
 
                     if let limits = model.daemonReadiness.scanLimits {
-                        Text("Active daemon limits: \(limits.summary)")
+                        Text("Limits: \(limits.summary)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -90,7 +44,7 @@ struct DaemonReadinessView: View {
             if !model.daemonReadiness.canScan {
                 HStack(spacing: 8) {
                     if model.daemonSetupServiceManagers.isEmpty {
-                        Text("Service: manual")
+                        Text("Start clamd yourself")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -118,7 +72,7 @@ struct DaemonReadinessView: View {
                     Button {
                         model.useClamAVMode()
                     } label: {
-                        Label("Use ClamAV", systemImage: "checkmark.shield")
+                        Text("Use Fast Engine Instead")
                     }
                     .controlSize(.small)
 
@@ -131,6 +85,7 @@ struct DaemonReadinessView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Choose clamd.conf")
+                    .accessibilityLabel("Choose clamd.conf")
                     .disabled(model.workState.isBusy)
 
                     Button {
@@ -139,7 +94,8 @@ struct DaemonReadinessView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .help("Refresh daemon status")
+                    .help("Check the daemon again")
+                    .accessibilityLabel("Check the daemon again")
                     .disabled(model.workState.isBusy)
                 }
 
@@ -158,7 +114,7 @@ struct DaemonReadinessView: View {
     }
 
     private var title: String {
-        model.daemonReadiness.canScan ? "Daemon ready" : model.daemonReadiness.statusMessage
+        model.daemonReadiness.canScan ? "The daemon is ready" : model.daemonReadiness.statusMessage
     }
 
     private var detail: String {
@@ -170,7 +126,7 @@ struct DaemonReadinessView: View {
             return "Sample: \(sampleConfigurationPath.path)"
         }
 
-        return "Use ClamAV mode until clamd is configured and running."
+        return "Use the Fast Engine until clamd is set up and running."
     }
 
     private var setupDetail: String {
@@ -217,11 +173,11 @@ struct YaraReadinessView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.yaraRulesAreConfigured
-                    ? "\(model.yaraRuleFileCount) rule file(s) ready"
-                    : "Choose trusted YARA rules")
+                    ? "\(counted(model.yaraRuleFileCount, "rule file")) ready"
+                    : "Choose YARA rules you trust")
                     .font(.subheadline.weight(.medium))
                 Text(model.yaraRulesPath.isEmpty
-                    ? "YARA scans cannot start until a .yar/.yara file or a folder containing rules is selected."
+                    ? "Choose a .yar or .yara file, or a folder of them."
                     : model.yaraRulesPath)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -235,54 +191,12 @@ struct YaraReadinessView: View {
             Button {
                 model.chooseYaraRulesDirectory()
             } label: {
-                Label("Choose Rules", systemImage: "doc.badge.plus")
+                Text("Choose Rules…")
             }
             .controlSize(.small)
             .disabled(model.workState.isBusy)
         }
         .padding(10)
         .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-struct BackendDetailView: View {
-    var backend: ScanBackend
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(backend.shortDescription)
-                        .font(.subheadline.weight(.medium))
-                    HelpButton(
-                        title: backend.displayName,
-                        message: backend.plainLanguageDetail
-                    )
-                    Text(backend.commandName)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.tertiary, in: Capsule())
-                }
-
-                Text(backend.description)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var icon: String {
-        backend.systemImage
     }
 }

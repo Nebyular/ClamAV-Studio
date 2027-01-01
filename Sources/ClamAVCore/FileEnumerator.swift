@@ -35,9 +35,13 @@ public struct ScanCoverage: Codable, Equatable, Sendable {
     public var unreadableCount: Int
     /// The first unreadable items, capped so reports stay small.
     public var unreadable: [UnreadableItem]
-    /// macOS-private items skipped for lack of Full Disk Access. They are
-    /// listed, but do not make a scan incomplete.
+    /// macOS-private items skipped for lack of Full Disk Access. Not part of
+    /// `unreadableCount`.
     public var protectedByMacOSCount: Int?
+    /// How many of `unreadableCount` were denied access, or gone before they
+    /// could be read. Nil in reports saved before these were counted.
+    public var accessDeniedCount: Int?
+    public var missingCount: Int?
 
     public init(
         filesDiscovered: Int = 0,
@@ -66,10 +70,31 @@ public struct ScanCoverage: Codable, Equatable, Sendable {
             protectedByMacOSCount = (protectedByMacOSCount ?? 0) + 1
         } else {
             unreadableCount += 1
+            if item.reason == .permission { accessDeniedCount = (accessDeniedCount ?? 0) + 1 }
+            if item.reason == .missing { missingCount = (missingCount ?? 0) + 1 }
         }
         if unreadable.count < Self.unreadableSampleLimit {
             unreadable.append(item)
         }
+    }
+
+    private func count(_ stored: Int?, _ reason: UnreadableReason) -> Int {
+        // Older reports only have the sampled items to go by.
+        stored ?? unreadable.filter { $0.reason == reason }.count
+    }
+
+    /// Everything macOS refused to let the scan read.
+    public var deniedCount: Int {
+        count(accessDeniedCount, .permission) + (protectedByMacOSCount ?? 0)
+    }
+
+    public var goneCount: Int {
+        count(missingCount, .missing)
+    }
+
+    /// The part of `unreadableCount` that isn't a problem with the scan.
+    public var excusedCount: Int {
+        count(accessDeniedCount, .permission) + goneCount
     }
 }
 
@@ -102,7 +127,12 @@ public struct FileEnumerator: Sendable {
 
             var rootInfo = stat()
             guard lstat(rootPath, &rootInfo) == 0 else {
-                coverage.recordUnreadable(UnreadableItem(path: rootPath, reason: UnreadableReason.classify(errno: errno, path: rootPath, home: home)))
+                let code = errno
+                if code == ENOENT, Self.isOnDisconnectedDrive(rootPath) {
+                    coverage.recordUnreadable(UnreadableItem(path: rootPath, reason: .other, message: "The drive isn't connected."))
+                } else {
+                    coverage.recordUnreadable(UnreadableItem(path: rootPath, reason: UnreadableReason.classify(errno: code, path: rootPath, home: home)))
+                }
                 continue
             }
 
@@ -131,9 +161,12 @@ public struct FileEnumerator: Sendable {
                 errorHandler: { url, error in
                     let code = ((error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError)?.code
                         ?? (error as NSError).code
-                    let posix: Int32 = (error as NSError).code == NSFileReadNoPermissionError
-                        ? EPERM
-                        : Int32(truncatingIfNeeded: code)
+                    let posix: Int32
+                    switch (error as NSError).code {
+                    case NSFileReadNoPermissionError: posix = EPERM
+                    case NSFileNoSuchFileError, NSFileReadNoSuchFileError: posix = ENOENT
+                    default: posix = Int32(truncatingIfNeeded: code)
+                    }
                     enumerationErrors.append(UnreadableItem(
                         path: url.path,
                         reason: UnreadableReason.classify(errno: posix, path: url.path, home: home)
@@ -182,6 +215,13 @@ public struct FileEnumerator: Sendable {
         }
 
         return coverage
+    }
+
+    /// An unplugged drive isn't a file that vanished: nothing on it was checked.
+    static func isOnDisconnectedDrive(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "Volumes" else { return false }
+        return !FileManager.default.fileExists(atPath: "/Volumes/\(parts[1])")
     }
 
     private func consider(

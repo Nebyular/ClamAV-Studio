@@ -19,7 +19,7 @@ extension AppModel {
     /// Scans the remembered target with the selected engine and profile (Advanced Scan page).
     func startScan() {
         guard let target = scanTarget else {
-            fail("Choose a scan target first.")
+            fail("Choose something to scan first.")
             return
         }
         startScan(target: target, source: "Manual")
@@ -59,11 +59,11 @@ extension AppModel {
     func scanItems(_ urls: [URL], source: String) {
         let existing = urls.map(\.standardizedFileURL).filter { fileManager.fileExists(atPath: $0.path) }
         guard !existing.isEmpty else {
-            fail("The dropped items no longer exist.")
+            fail("Those files aren't there any more.")
             return
         }
         guard !workState.isBusy else {
-            fail("Another task is running. Try again when it finishes.")
+            fail("Something else is running. Try again when it's done.")
             return
         }
         rememberRecentTargets(existing)
@@ -82,7 +82,7 @@ extension AppModel {
     /// Chooses the remembered target used by the Advanced Scan page and schedules.
     func chooseScanTarget() {
         let panel = NSOpenPanel()
-        panel.title = "Choose Scan Target"
+        panel.title = "Choose What to Scan"
         panel.prompt = "Choose"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -97,7 +97,7 @@ extension AppModel {
         scanTarget = url
         bookmarkStore.save(url, for: .scanTarget)
         rememberRecentTargets([url])
-        addActivity("Selected \(url.lastPathComponent) for scanning.", level: .note)
+        addActivity("Chose \(url.lastPathComponent) to scan.", level: .note)
         if folderWatchEnabled {
             startFolderWatch()
         }
@@ -114,12 +114,12 @@ extension AppModel {
         priority: EnginePriority = .interactive
     ) {
         guard let target else {
-            fail("Choose a scan target first.")
+            fail("Choose something to scan first.")
             return
         }
         let backend = resolvedBackend(backendOverride ?? effectiveBackend)
         if backend == .yara, !advancedOptionsEnabled {
-            fail("YARA scanning is available in the Advanced interface.")
+            fail("Switch to Advanced to scan with YARA.")
             return
         }
         let requestedProfile = profile ?? selectedProfile
@@ -157,7 +157,7 @@ extension AppModel {
         liveScan?.isCancelling = true
         scanRecorder?.cancel()
         scanTask?.cancel()
-        addActivity("Stop requested for the current scan.", level: .warning)
+        addActivity("Stopping the scan.", level: .warning)
     }
 
     // MARK: - Readiness
@@ -217,7 +217,7 @@ extension AppModel {
             break
         }
         if !installation.canScan {
-            return "ClamAV is not installed yet."
+            return "ClamAV isn't installed yet."
         }
         if needsTarget, scanTarget == nil {
             return "Choose something to scan first."
@@ -235,8 +235,8 @@ extension AppModel {
         }
         defaults.set(true, forKey: "privacyPromptsExplained")
         let alert = NSAlert()
-        alert.messageText = "macOS Will Ask for Permission"
-        alert.informativeText = "To check your Desktop, Documents and Downloads, macOS asks whether ClamAV Studio may read each one. Choose Allow so they can be scanned.\n\nTo also check Mail, Messages and app data, give ClamAV Studio Full Disk Access instead."
+        alert.messageText = "macOS will ask for permission"
+        alert.informativeText = "macOS will ask if ClamAV Studio can read your Desktop, Documents and Downloads. Choose Allow so they can be scanned.\n\nFull Disk Access covers all of those, plus Mail, Messages and app data."
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Open Full Disk Access Settings")
         if alert.runModal() == .alertSecondButtonReturn {
@@ -250,8 +250,9 @@ extension AppModel {
         let status = powerMonitor.current()
         guard status.isOnBattery else { return true }
         return confirm(
-            title: "Run a Full Scan on Battery?",
-            message: "A full scan reads every file in your home folder and apps and can take a long time. Consider connecting to power first."
+            title: "Run a Full Scan on battery?",
+            button: "Start Full Scan",
+            message: "It reads every file in your home folder and apps, and can take a long time. You may want to plug in first."
         )
     }
 
@@ -341,7 +342,7 @@ extension AppModel {
         live.targets = request.scope.targets.map(\.url)
         live.priority = request.priority
         live.statusMessage = request.backend == .engine && engineState != .ready
-            ? "Starting the scanning engine…"
+            ? "Starting the engine…"
             : nil
         liveScan = live
         engineIdleTask?.cancel()
@@ -358,11 +359,11 @@ extension AppModel {
         scanRecorder = recorder
         startProgressPolling(recorder)
 
-        addActivity("\(request.source) scan started: \(live.title) using \(request.backend.displayName).", level: .note)
+        addActivity("Started scanning: \(live.title), \(request.backend.displayName) (\(request.source)).", level: .note)
         notify(
             event: .scanStarted,
-            title: "Scan Started",
-            body: "\(live.title) with \(request.backend.displayName).",
+            title: "Scan started",
+            body: "\(live.title)",
             route: .scanResults
         )
 
@@ -398,11 +399,11 @@ extension AppModel {
             // the user still gets a scan.
             if report.outcome == .failed, report.summary.scannedFiles == nil,
                !recorder.isCancelled, let clamscan = installation.scanner {
-                addActivity("The fast engine could not start (\(report.failureReason)). Scanning with ClamAV instead.", level: .warning)
-                recorder.setStatus("Loading ClamAV signatures…")
+                addActivity("The Fast Engine couldn't start (\(report.failureReason)), so this scan used ClamAV.", level: .warning)
+                recorder.setStatus("Loading definitions…")
                 return await scanRunner.run(
                     scope: request.scope,
-                    engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: installation.signatureDatabase),
+                    engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit),
                     preset: request.preset,
                     recorder: ScanProgressRecorderBridge.fresh(replacing: recorder, in: self),
                     priority: request.priority
@@ -415,13 +416,13 @@ extension AppModel {
             return ScanReport(
                 target: request.scope.primaryTarget, profile: request.profile, backend: .clamscan,
                 startedAt: Date(), endedAt: Date(), terminationStatus: 2, findings: [],
-                summary: ScanSummary(), transcript: "ClamAV scanner was not found.",
+                summary: ScanSummary(), transcript: "ClamAV wasn't found.",
                 targets: request.scope.targets.map(\.url), preset: request.preset
             )
         }
         return await scanRunner.run(
             scope: request.scope,
-            engine: .clamscan(executable: clamscan, profile: request.profile, databasePath: installation.signatureDatabase),
+            engine: .clamscan(executable: clamscan, profile: request.profile, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit),
             preset: request.preset,
             recorder: recorder,
             priority: request.priority
@@ -464,7 +465,7 @@ extension AppModel {
                 }
                 recorder.setStatus("Checking the YARA rules…")
                 let ruleFiles = try await service.validateYaraRules(source: rulesURL, executable: executable)
-                recorder.setStatus("YARA scan running with \(ruleFiles.count) rule file(s).")
+                recorder.setStatus("Scanning with \(counted(ruleFiles.count, "YARA rule file")).")
                 report = try await service.scanYara(
                     target: target,
                     options: YaraScanOptions(ruleFiles: ruleFiles, recursive: request.scope.recursive),
@@ -472,7 +473,7 @@ extension AppModel {
                     progressHandler: progress
                 )
             } else {
-                recorder.setStatus("Counting files for clamd…")
+                recorder.setStatus("Counting files…")
                 let recursive = request.scope.recursive
                 let count = await Task.detached { Self.estimatedFileCount(for: target, recursive: recursive) }.value
                 if let count {
@@ -508,7 +509,7 @@ extension AppModel {
     }
 
     private func finishScan(_ finished: ScanReport, request: ScanRequest, recorder: ScanProgressRecorder) {
-        var report = finished
+        var report = applyingLargeFileChoice(finished)
         report.source = request.source
         report.scheduleID = request.scheduleID
         if recorder.isCancelled || liveScan?.isCancelling == true {
@@ -534,18 +535,18 @@ extension AppModel {
         switch report.outcome {
         case .threatsFound:
             addActivity("\(title): \(report.resultSummaryText).", level: .warning)
-            notify(event: .malware, title: "Malware Found", body: scanNotificationBody(for: report), route: .scanResults)
+            notify(event: .malware, title: "Threat found", body: scanNotificationBody(for: report), route: .scanResults)
         case .noThreatsFound:
             addActivity("\(title): \(report.resultSummaryText).", level: .success)
-            notify(event: .scanCompleted, title: "Scan Complete", body: scanNotificationBody(for: report), route: .scanResults)
+            notify(event: .scanCompleted, title: "No threats found", body: scanNotificationBody(for: report), route: .scanResults)
         case .incomplete:
-            addActivity("\(title) finished incomplete: \(report.resultSummaryText).", level: .warning)
-            notify(event: .failure, title: "Scan Incomplete", body: scanNotificationBody(for: report), route: .scanResults)
+            addActivity("\(title) missed some files: \(report.resultSummaryText).", level: .warning)
+            notify(event: .failure, title: "Some files weren't checked", body: scanNotificationBody(for: report), route: .scanResults)
         case .failed:
             addActivity("\(title) failed: \(report.failureReason)", level: .failure)
-            notify(event: .failure, title: "Scan Failed", body: report.failureReason, route: .scanResults)
+            notify(event: .failure, title: "The scan couldn't run", body: report.failureReason, route: .scanResults)
         case .cancelled:
-            addActivity("\(title) stopped after \(report.summary.scannedFiles ?? 0) file(s).", level: .warning)
+            addActivity("\(title) stopped after \(counted(report.summary.scannedFiles ?? 0, "file")).", level: .warning)
         }
 
         scheduleEngineIdleStop()
@@ -562,7 +563,7 @@ extension AppModel {
             try storage.saveReport(compactReport)
             persistenceStatus = "Scan history saved."
         } catch {
-            persistenceStatus = "Could not save scan history: \(error.localizedDescription)"
+            persistenceStatus = "Couldn't save scan history: \(error.localizedDescription)"
             addActivity(persistenceStatus, level: .failure)
         }
     }
@@ -611,7 +612,7 @@ extension AppModel {
               let database = installation.signatureDatabase ?? definitionReadiness.databaseDirectory else {
             return nil
         }
-        return clamd.path + "|" + database.path
+        return clamd.path + "|" + database.path + "|" + engineSizeLimit.rawValue
     }
 
     func managedEngineInstance() -> ManagedClamdEngine? {
@@ -633,7 +634,8 @@ extension AppModel {
                 directory: directory,
                 databaseDirectory: database,
                 certsDirectory: definitionReadiness.certsDirectory,
-                maxThreads: max(ProcessInfo.processInfo.activeProcessorCount, 2)
+                maxThreads: max(ProcessInfo.processInfo.activeProcessorCount, 2),
+                sizeLimit: engineSizeLimit
             )
         )
         managedEngine = engine
@@ -655,10 +657,10 @@ extension AppModel {
         do {
             try await managedEngine.reloadDefinitions()
             if await managedEngine.state == .ready {
-                addActivity("The scanning engine loaded the new definitions.", level: .success)
+                addActivity("The Fast Engine is using the new definitions.", level: .success)
             }
         } catch {
-            addActivity("The scanning engine could not reload definitions: \(error.localizedDescription)", level: .warning)
+            addActivity("The Fast Engine couldn't load the new definitions: \(error.localizedDescription)", level: .warning)
         }
     }
 
@@ -669,6 +671,7 @@ extension AppModel {
 
     /// Unloads the engine after the configured idle time, unless watchers need it.
     func scheduleEngineIdleStop() {
+        applyEngineSizeLimit()
         engineIdleTask?.cancel()
         guard let managedEngine,
               !folderWatchEnabled,
@@ -684,6 +687,33 @@ extension AppModel {
             await managedEngine.stop()
             self.engineState = .stopped
         }
+    }
+
+    /// Also applies to saved scans, so History and Home follow the choice.
+    func setWarnsAboutLargeFiles(_ value: Bool) {
+        warnsAboutLargeFiles = value
+        saveSettings()
+        reports = reports.map(applyingLargeFileChoice)
+    }
+
+    func applyingLargeFileChoice(_ report: ScanReport) -> ScanReport {
+        var report = report
+        report.warnsAboutLargeFiles = warnsAboutLargeFiles
+        return report
+    }
+
+    func setScanSizeLimit(_ value: ScanSizeLimit) {
+        scanSizeLimit = value
+        saveSettings()
+        applyEngineSizeLimit()
+    }
+
+    /// The engine reads its limits when it starts, so a new limit needs a new
+    /// engine. Waits for running scans, which would lose theirs.
+    private func applyEngineSizeLimit() {
+        guard engineSizeLimit != scanSizeLimit, workState != .scanning, quietScanCount == 0 else { return }
+        engineSizeLimit = scanSizeLimit
+        resetManagedEngineIfNeeded()
     }
 
     func setEngineKeepAlive(_ value: EngineKeepAlive) {
@@ -747,17 +777,19 @@ extension AppModel {
                 priority: .background
             )
             guard let self else { return }
+            report = self.applyingLargeFileChoice(report)
             self.quietScanCount -= 1
             self.engineState = await engine.state
+            self.scheduleEngineIdleStop()
             report.source = source
             switch report.outcome {
             case .threatsFound:
                 self.insertReport(report)
-                self.addActivity("\(source) found \(report.malwareFindings.count) threat(s).", level: .warning)
-                self.notify(event: .malware, title: "Malware Found", body: self.scanNotificationBody(for: report), route: .scanResults)
+                self.addActivity("\(source): found \(counted(report.malwareFindings.count, "threat")).", level: .warning)
+                self.notify(event: .malware, title: "Threat found", body: self.scanNotificationBody(for: report), route: .scanResults)
             case .failed:
                 self.insertReport(report)
-                self.addActivity("\(source) scan failed: \(report.failureReason)", level: .failure)
+                self.addActivity("\(source): the scan couldn't run. \(report.failureReason)", level: .failure)
             case .noThreatsFound, .incomplete, .cancelled:
                 break
             }

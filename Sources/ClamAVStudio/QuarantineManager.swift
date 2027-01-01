@@ -42,7 +42,7 @@ struct QuarantineManager {
             )
             let destinationDigest = try FileDigest.sha256(of: destination)
             guard destinationDigest == sourceDigest else {
-                throw ClamAVError.commandFailed("The quarantined copy did not match the original file.")
+                throw ClamAVError.commandFailed("The quarantined copy didn't match the original file.")
             }
         } catch {
             if fileManager.fileExists(atPath: destination.path),

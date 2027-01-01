@@ -81,9 +81,9 @@ public enum FreshclamConfigurationState: String, Codable, Equatable, Sendable {
         case .missing:
             return "Missing"
         case .sampleOnly:
-            return "Sample only"
+            return "Sample file only"
         case .exampleTemplate:
-            return "Needs initialization"
+            return "Not set up yet"
         case .ready:
             return "Ready"
         }
@@ -130,7 +130,7 @@ public enum DefinitionFreshness: String, Equatable, Sendable {
         case .unknown:
             return "Update date unknown"
         case .current:
-            return "Current"
+            return "Up to date"
         case .aging:
             return "Getting old"
         case .stale:
@@ -208,9 +208,11 @@ public struct DefinitionReadiness: Equatable, Sendable {
         case .stale:
             return "Definitions are out of date"
         case .aging:
-            return "Definitions should be updated soon"
-        case .current, .unknown:
-            return "Definitions ready"
+            return "Definitions are a few days old"
+        case .current:
+            return "Definitions are up to date"
+        case .unknown:
+            return "Definitions are installed"
         case .unavailable:
             return issues.first ?? "Definitions need attention"
         }
@@ -231,9 +233,9 @@ public enum DaemonConfigurationState: String, Codable, Equatable, Sendable {
         case .missing:
             return "Missing"
         case .sampleOnly:
-            return "Sample only"
+            return "Sample file only"
         case .exampleTemplate:
-            return "Needs initialization"
+            return "Not set up yet"
         case .ready:
             return "Ready"
         }
@@ -269,7 +271,7 @@ public struct DaemonReadiness: Equatable, Sendable {
 
     public static let unknown = DaemonReadiness(
         configurationState: .unavailable,
-        statusMessage: "ClamAV daemon has not been checked."
+        statusMessage: "ClamAV Daemon hasn't been checked yet."
     )
 }
 
@@ -369,42 +371,16 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    public var description: String {
-        switch self {
-        case .engine:
-            return "ClamAV Studio keeps a private ClamAV engine loaded and scans with every processor core. Fastest, and needs no setup."
-        case .clamscan:
-            return "Runs a separate ClamAV process for each scan. Slower to start, but supports the Deep and Archives profiles."
-        case .clamdscan:
-            return "Sends work to the ClamAV daemon. It can be faster for repeated scans, but requires clamd to be configured and running."
-        case .yara:
-            return "Uses custom YARA rule files for specialist malware research. This is an advanced option."
-        }
-    }
-
     public var plainLanguageDetail: String {
         switch self {
         case .engine:
-            return "Best default. Signatures stay loaded, so scans start instantly and use all processor cores."
+            return "Best for almost everything. It stays loaded between scans and uses every processor core."
         case .clamscan:
-            return "Loads ClamAV fresh for each scan. Use it for the Deep or Archives profiles."
+            return "Starts fresh for each scan, so it's slower. It can look deeper into large files and archives. If you choose it, Quick Scan and Full Scan use it too."
         case .clamdscan:
-            return "For repeat scans or larger folders after daemon setup. It keeps ClamAV running in the background."
+            return "Uses a clamd service you run yourself. Applies to scans from this page."
         case .yara:
-            return "For custom research rules. Keep this off unless you already have YARA rules to use."
-        }
-    }
-
-    public var shortDescription: String {
-        switch self {
-        case .engine:
-            return "Recommended. Fast, multi-core, no setup."
-        case .clamscan:
-            return "One-off ClamAV process with selectable profiles."
-        case .clamdscan:
-            return "Faster repeated scans when a configured clamd service is running."
-        case .yara:
-            return "Advanced custom rule scanning."
+            return "Checks files against your own YARA rules instead of malware definitions. Applies to scans from this page."
         }
     }
 }
@@ -540,26 +516,26 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
     public var plainLanguageSummary: String {
         switch self {
         case .balanced:
-            return "Best everyday choice. Checks normal files and common archive contents without being overly slow."
+            return "Checks everyday files and common archives."
         case .deep:
-            return "More thorough. Allows larger files and deeper folders, so it can take noticeably longer."
+            return "Checks more layers of archives. Takes longer."
         case .archives:
-            return "For ZIPs and other archives. Uses the largest archive limits and can be slow on backup folders."
+            return "Uses the highest limits for ZIPs and other archives."
         case .multiscan:
-            return "Daemon-optimized. Lets clamd split folder work across workers when daemon mode supports it."
+            return "Splits a folder across several clamd workers."
         }
     }
 
     public var userCaution: String {
         switch self {
         case .balanced:
-            return "Use this first unless you have a reason to dig deeper."
+            return "Start here."
         case .deep:
-            return "Good when you suspect something is hidden or compressed."
+            return "Useful if you think something is hidden."
         case .archives:
-            return "Best for a specific archive-heavy folder, not an entire drive."
+            return "Use it on one folder, because it's slow on a whole drive."
         case .multiscan:
-            return "Only changes behavior in ClamAV Daemon mode."
+            return "Only works with ClamAV Daemon."
         }
     }
 
@@ -567,11 +543,11 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
         if backend == .clamdscan {
             switch self {
             case .balanced:
-                return "Uses the daemon's configured limits and scans the selected target normally."
+                return "Scans files one at a time."
             case .multiscan:
-                return "Lets clamd divide a folder across workers for faster repeated scans."
+                return "Scans several files at once, which is faster for folders."
             case .deep, .archives:
-                return "This profile is controlled by clamd.conf and cannot be changed for one daemon scan."
+                return "Set in clamd.conf."
             }
         }
         return plainLanguageSummary
@@ -581,46 +557,34 @@ public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
         if backend == .clamdscan {
             switch self {
             case .balanced:
-                return "Archive size and depth limits come from the daemon configuration."
+                return "Size and depth limits come from clamd.conf."
             case .multiscan:
-                return "Best for folders. It does not make the daemon inspect files more deeply."
+                return "Size and depth limits come from clamd.conf."
             case .deep, .archives:
-                return "Choose Standard or Multiscan for daemon mode."
+                return "Choose Standard or Multiscan."
             }
         }
         return userCaution
     }
 
-    var additionalArguments: [String] {
+    /// The profile's own limits, raised to `sizeLimit` if that is higher.
+    func limitArguments(sizeLimit: ScanSizeLimit?) -> [String] {
+        let (file, scan, recursion): (Int, Int, Int)
         switch self {
-        case .balanced:
-            return [
-                "--max-filesize=100M",
-                "--max-scansize=500M",
-                "--max-recursion=16"
-            ]
-        case .deep:
-            return [
-                "--scan-archive=yes",
-                "--max-filesize=400M",
-                "--max-scansize=2G",
-                "--max-recursion=24"
-            ]
-        case .archives:
-            return [
-                "--scan-archive=yes",
-                "--max-filesize=1G",
-                "--max-scansize=4G",
-                "--max-recursion=32"
-            ]
-        case .multiscan:
-            return [
-                "--scan-archive=yes",
-                "--max-filesize=400M",
-                "--max-scansize=2G",
-                "--max-recursion=24"
-            ]
+        case .balanced: (file, scan, recursion) = (100, 500, 16)
+        case .deep, .multiscan: (file, scan, recursion) = (400, 2048, 24)
+        case .archives: (file, scan, recursion) = (1024, 4096, 32)
         }
+        var arguments = self == .balanced ? [] : ["--scan-archive=yes"]
+        let fileLimit = max(file, sizeLimit?.fileMegabytes ?? 0)
+        arguments.append("--max-filesize=\(fileLimit)M")
+        arguments.append("--max-scansize=\(max(scan, sizeLimit?.scanMegabytes ?? 0))M")
+        arguments.append("--max-recursion=\(recursion)")
+        // Enough time for the biggest file these limits allow.
+        if let needed = ScanSizeLimit.allCases.first(where: { $0.fileMegabytes >= fileLimit }), needed != .standard {
+            arguments.append("--max-scantime=\(needed.scanSeconds * 1000)")
+        }
+        return arguments
     }
 }
 
@@ -633,6 +597,8 @@ public struct ScanOptions: Codable, Equatable, Sendable {
     /// When set, clamscan reads the files to scan from this newline-separated
     /// list instead of walking the target itself.
     public var fileListPath: URL?
+    /// clamscan only. clamd takes its limits from its own configuration.
+    public var sizeLimit: ScanSizeLimit?
 
     public init(
         profile: ScanProfile = .balanced,
@@ -640,7 +606,8 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         databasePath: URL? = nil,
         clamdConfigPath: URL? = nil,
         streamCleanFiles: Bool = false,
-        fileListPath: URL? = nil
+        fileListPath: URL? = nil,
+        sizeLimit: ScanSizeLimit? = nil
     ) {
         self.profile = profile
         self.recursive = recursive
@@ -648,6 +615,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         self.clamdConfigPath = clamdConfigPath
         self.streamCleanFiles = streamCleanFiles
         self.fileListPath = fileListPath
+        self.sizeLimit = sizeLimit
     }
 
     public func arguments(target: URL, backend: ScanBackend) -> [String] {
@@ -677,7 +645,7 @@ public struct ScanOptions: Codable, Equatable, Sendable {
             arguments.append("--database=\(databasePath.path)")
         }
 
-        arguments.append(contentsOf: profile.additionalArguments)
+        arguments.append(contentsOf: profile.limitArguments(sizeLimit: sizeLimit))
         if let fileListPath {
             arguments.append("--file-list=\(fileListPath.path)")
         } else {
@@ -760,6 +728,16 @@ public enum FindingKind: String, Codable, Equatable, Sendable {
             return .encrypted
         }
         return .malware
+    }
+}
+
+extension ThreatFinding {
+    /// The file, or what an archive unpacks to, is bigger than the scan's
+    /// limit. Other limits, such as nesting depth, are always worth a warning.
+    public var isOverSizeLimit: Bool {
+        guard effectiveKind == .scanLimit else { return false }
+        let name = signature.lowercased()
+        return name.contains("maxfilesize") || name.contains("maxscansize")
     }
 }
 
@@ -888,6 +866,8 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public var preset: ScanPreset?
     public var coverage: ScanCoverage?
     public var wasCancelled: Bool?
+    /// The user's choice to hear about files over the size limit. Off when nil.
+    public var warnsAboutLargeFiles: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -946,7 +926,8 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
             if terminationStatus == 0 || terminationStatus == 1 {
                 return true
             }
-            return terminationStatus == 2 && summary.scannedFiles != nil
+            // clamdscan's summary has no file count, only errors.
+            return terminationStatus == 2 && (summary.scannedFiles != nil || summary.totalErrors != nil)
         case .engine:
             return terminationStatus != 2
         case .yara:
@@ -958,10 +939,36 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         coverage?.unreadableCount ?? 0
     }
 
+    /// Files that should have been readable but weren't. Files macOS denied,
+    /// or that were gone by the time they were reached, don't count.
+    public var readProblemCount: Int {
+        max(max(summary.totalErrors ?? 0, unreadableCount) - (coverage?.excusedCount ?? 0), 0)
+    }
+
+    /// True when access was denied to everything, so there is no result to trust.
+    public var wasDeniedEverything: Bool {
+        guard let coverage, coverage.deniedCount > 0 else { return false }
+        if let scanned = summary.scannedFiles { return scanned == 0 }
+        let denied = Set(coverage.unreadable.filter { $0.reason == .permission || $0.reason == .protectedByMacOS }.map(\.path))
+        return allTargets.allSatisfy { denied.contains($0.path) }
+    }
+
     public var hasCoverageIssues: Bool {
-        (summary.totalErrors ?? 0) > 0
-            || unreadableCount > 0
-            || findings.contains { $0.effectiveKind != .malware }
+        readProblemCount > 0
+            || wasDeniedEverything
+            || largeFilesNeedAttention
+            || coverageFindings.contains { !$0.isOverSizeLimit }
+    }
+
+    /// Files over the size limit are only listed in the details, unless the
+    /// user asked for warnings, picked that very file, or nothing else was
+    /// checked. A new download counts as picked.
+    public var largeFilesNeedAttention: Bool {
+        let large = Set(findings.filter(\.isOverSizeLimit).map(\.filePath))
+        guard !large.isEmpty else { return false }
+        if warnsAboutLargeFiles == true { return true }
+        if let scanned = summary.scannedFiles, scanned <= large.count { return true }
+        return allTargets.contains { large.contains($0.path) }
     }
 
     public var malwareFindings: [ThreatFinding] {
@@ -1029,18 +1036,17 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         }
         let limits = coverageFindings.filter { $0.effectiveKind == .scanLimit }.count
         if limits > 0 {
-            parts.append(Self.count(limits, "file", "files") + " too large to scan fully")
+            parts.append(Self.count(limits, "file", "files") + " too large to check fully")
         }
         let encrypted = coverageFindings.filter { $0.effectiveKind == .encrypted }.count
         if encrypted > 0 {
             parts.append(Self.count(encrypted, "encrypted file", "encrypted files") + " not checked")
         }
-        let unreadable = max(unreadableCount, (summary.totalErrors ?? 0))
-        if unreadable > 0 {
-            parts.append(Self.count(unreadable, "item", "items") + " couldn't be read")
+        if readProblemCount > 0 {
+            parts.append(Self.count(readProblemCount, "item", "items") + " couldn't be read")
         }
-        if let protected = coverage?.protectedByMacOSCount, protected > 0, parts.count < 4 {
-            parts.append(Self.count(protected, "macOS-private item", "macOS-private items") + " skipped")
+        if let denied = coverage?.deniedCount, denied > 0, parts.count < 4 {
+            parts.append(Self.count(denied, "item", "items") + " off limits to scans")
         }
         if let cloud = coverage?.cloudOnlySkipped, cloud > 0 {
             parts.append(Self.count(cloud, "cloud-only file", "cloud-only files") + " not downloaded")
@@ -1140,9 +1146,9 @@ public enum ClamAVError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .scannerUnavailable:
-            return "ClamAV scanner was not found."
+            return "ClamAV wasn't found."
         case .updaterUnavailable:
-            return "ClamAV definition updater was not found."
+            return "Couldn't find freshclam, the tool that updates definitions."
         case .commandFailed(let message):
             return message
         }

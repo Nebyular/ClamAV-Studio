@@ -33,6 +33,7 @@ struct ClamAVStudioCLI {
         let skipCloud = value(after: "--skip-cloud", in: arguments) != "false"
         let includeMedia = value(after: "--include-media", in: arguments) == "true"
         let pauseOnBattery = value(after: "--pause-on-battery", in: arguments) == "true"
+        let sizeLimit = ScanSizeLimit(rawValue: value(after: "--size-limit", in: arguments) ?? "") ?? .standard
         let engineSocket = value(after: "--engine-socket", in: arguments)
         let userExclusions = values(after: "--exclude", in: arguments).map { ExclusionRule($0) }
         let outputDirectory = value(after: "--output-dir", in: arguments)
@@ -111,7 +112,7 @@ struct ClamAVStudioCLI {
                     guard let scanner = installation.scanner else { throw ClamAVError.scannerUnavailable }
                     report = await runner.run(
                         scope: scope,
-                        engine: .clamscan(executable: scanner, profile: profile, databasePath: installation.signatureDatabase),
+                        engine: .clamscan(executable: scanner, profile: profile, databasePath: installation.signatureDatabase, sizeLimit: sizeLimit),
                         preset: preset,
                         recorder: ScanProgressRecorder(),
                         priority: .background
@@ -120,6 +121,7 @@ struct ClamAVStudioCLI {
             }
 
             report.source = "Background schedule"
+            report.warnsAboutLargeFiles = value(after: "--warn-large-files", in: arguments) == "true"
             report.scheduleID = scheduleID
             if report.preset == nil { report.preset = preset }
 
@@ -256,15 +258,15 @@ struct ClamAVStudioCLI {
         let title: String
         switch report.outcome {
         case .noThreatsFound:
-            title = "Scheduled Scan Complete"
+            title = "No threats found"
         case .threatsFound:
-            title = "Malware Found"
+            title = "Threat found"
         case .incomplete:
-            title = "Scheduled Scan Incomplete"
+            title = "Some files weren't checked"
         case .failed:
-            title = "Scheduled Scan Failed"
+            title = "The scheduled scan couldn't run"
         case .cancelled:
-            title = "Scheduled Scan Stopped"
+            title = "The scheduled scan was stopped"
         }
 
         let body = "\(report.displayTitle): \(report.resultSummaryText)."

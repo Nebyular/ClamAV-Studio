@@ -8,22 +8,22 @@ enum FullDiskAccessState: Equatable {
     var displayName: String {
         switch self {
         case .granted:
-            return "Full Disk Access available"
+            return "Full Disk Access is on"
         case .notGranted:
-            return "Full Disk Access not available"
+            return "Full Disk Access is off"
         case .unknown:
-            return "Full Disk Access not checked"
+            return "Couldn't check Full Disk Access"
         }
     }
 
     var detail: String {
         switch self {
         case .granted:
-            return "ClamAV Studio can inspect protected user data when you choose it."
+            return "Scans can include Mail, Messages and other private data."
         case .notGranted:
-            return "Normal files still work. Enable Full Disk Access only when you need to scan protected Mail, Messages, backups, or other private data."
+            return "Scans skip Mail, Messages and some app data. Everything else works without it."
         case .unknown:
-            return "macOS did not provide a protected location that could be tested."
+            return "This Mac has no Mail, Messages or Safari data to test with."
         }
     }
 }

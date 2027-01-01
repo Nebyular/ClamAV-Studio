@@ -13,7 +13,7 @@ enum HistoryFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "All"
         case .threats: return "Threats"
-        case .problems: return "Incomplete or Failed"
+        case .problems: return "Problems"
         case .clean: return "Clean"
         }
     }
@@ -45,15 +45,15 @@ struct HistoryView: View {
                 if model.reports.isEmpty {
                     EmptyStateView(
                         systemImage: "clock.arrow.circlepath",
-                        title: "No Scans Yet",
-                        detail: "Each finished scan is listed here so you can review it later."
+                        title: "No scans yet",
+                        detail: "Your scans will be listed here."
                     )
                     .frame(maxWidth: .infinity, minHeight: 220)
                 } else if visibleReports.isEmpty {
                     EmptyStateView(
                         systemImage: "magnifyingglass",
-                        title: "No Matching Scans",
-                        detail: "Try a different search or filter."
+                        title: "No matching scans",
+                        detail: "Try another search or filter."
                     )
                     .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
@@ -70,7 +70,7 @@ struct HistoryView: View {
             .frame(maxWidth: 980, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .searchable(text: $model.historySearchText, placement: .toolbar, prompt: "Search scans, files or threats")
+        .searchable(text: $model.historySearchText, placement: .toolbar, prompt: "Search files or threats")
         .navigationTitle("History")
     }
 
@@ -83,7 +83,7 @@ struct HistoryView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 420)
+            .fixedSize()
             .accessibilityLabel("Show scans")
 
             Spacer()
@@ -91,10 +91,10 @@ struct HistoryView: View {
             Button(role: .destructive) {
                 model.clearHistory()
             } label: {
-                Label("Clear All", systemImage: "trash")
+                Text("Clear All…")
             }
             .disabled(!model.canClearHistory)
-            .help("Remove every saved scan report. Quarantine is not affected.")
+            .help("Remove every saved scan. Quarantined files stay where they are.")
         }
     }
 

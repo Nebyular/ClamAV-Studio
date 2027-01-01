@@ -11,14 +11,25 @@ Notable changes to ClamAV Studio are recorded here.
 - Quick Scan, Full Scan and Scan Folder… presets, Scan Downloads, recent targets, multi-select, drag and drop onto the window and Dock, and a Finder Services action.
 - macOS-aware scanning: skips the signed system volume, other drives, Time Machine data and cloud-only placeholders; reports unreadable items with reasons and separates macOS-private data from folders the user can grant.
 - Determinate progress with time remaining, a toolbar Scan button that becomes Stop, and progress in the menu bar.
-- Downloads guard, Folder Watch that scans only changed files, and a prompt to scan connected drives.
+- Automatic checks of new downloads, Folder Watch that scans only changed files, and a prompt to scan connected drives.
 - Daily and weekly schedules (including Quick and Full Scan schedules), editable schedules, and background agents that are refreshed when settings change.
 - Exclusions editor, engine keep-alive setting, cloud-file and media-library options, pause on low battery or Low Power Mode.
+- A setting for the largest file to scan (400 MB, 1 GB or 2 GB), with a short explanation in Settings and next to any file that was too large.
+- Files over the size limit no longer turn a scan orange; they are listed in its details. A setting brings the warning back. A chosen file or a new download that is too large is always reported.
 - Quarantine All, Restore to original location, cached integrity checks, History search, filters and per-report delete.
 
 ### Changed
 
-- A scan that ran to the end but could not read some items is reported as incomplete, never failed; result text is built from counts instead of raw scanner output.
+- Files that vanish before they are reached, and files macOS won't let the scan read, no longer count as problems. They are listed in the scan's details. A scan that was denied everything is still reported as incomplete.
+- Threats are shown in red.
+- Stop takes effect straight away, even in the middle of a large file.
+- Folder Watch no longer says "No threats found" for files it could not fully check.
+- A scan that ran to the end but had other read errors is reported as incomplete, never failed; result text is built from counts instead of raw scanner output.
+- Simple and Advanced share one Home page with a single status. Simple has no sidebar; History and Quarantine open from Home.
+- Home keeps showing a detected file until it is quarantined, ignored, removed or scanned clean, even after later clean scans of other files. Stopped scans no longer show a green tick.
+- The Scan page only holds custom scans. Settings are regrouped, and the technical tabs appear only in Advanced.
+- Rewrote labels, alerts and notifications in plainer language.
+- New-download checks wait until a file stops changing, and skip unfinished browser downloads (`.crdownload`, `.part`, `.download`). Files without macOS's downloaded-from-the-internet mark are not checked.
 - Detections are only accepted for absolute paths, so crafted file names cannot inject fake results.
 - Scan Started notifications are off by default.
 - Settings opens with SettingsLink/openSettings on macOS 14 and later.
@@ -26,6 +37,7 @@ Notable changes to ClamAV Studio are recorded here.
 
 ### Fixed
 
+- New-download checks start again after the app is relaunched, instead of waiting forever for ClamAV.
 - Errors in other actions no longer orphan a running scan, and environment refreshes no longer reset the state of a running scan.
 - Stop now escalates to SIGKILL if a tool ignores SIGTERM, and stopped scans are saved.
 - Quarantine integrity is no longer recomputed on every redraw.

@@ -58,9 +58,9 @@ struct LiveScanState: Equatable {
             return "\(scanned) of \(progress.filesDiscovered.formatted()) files"
         }
         if progress.filesDiscovered > 0 {
-            return "\(scanned) files checked · \(progress.filesDiscovered.formatted()) found so far"
+            return "\(scanned) checked, \(progress.filesDiscovered.formatted()) files found so far"
         }
-        return scannedFileCount > 0 ? "\(scannedFileCount.formatted()) files checked" : "Preparing…"
+        return scannedFileCount > 0 ? "\(counted(scannedFileCount, "file")) checked" : "Getting ready…"
     }
 
     var remainingText: String? {

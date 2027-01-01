@@ -11,13 +11,13 @@ enum NotificationPermissionState: String, Equatable {
     var displayName: String {
         switch self {
         case .notDetermined:
-            return "Not requested"
+            return "Not asked yet"
         case .denied:
-            return "Disabled"
+            return "Off"
         case .authorized:
-            return "Allowed"
+            return "On"
         case .provisional:
-            return "Quietly allowed"
+            return "On, delivered quietly"
         case .unknown:
             return "Unknown"
         }
@@ -77,7 +77,7 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     func configure() {
         let viewResults = UNNotificationAction(
             identifier: "VIEW_RESULTS",
-            title: "View Results",
+            title: "See Results",
             options: [.foreground]
         )
         let openQuarantine = UNNotificationAction(

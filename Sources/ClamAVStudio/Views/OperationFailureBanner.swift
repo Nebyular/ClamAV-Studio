@@ -11,7 +11,7 @@ struct OperationFailureBanner: View {
                 .font(.title3)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("Action Did Not Complete")
+                Text("That didn't work")
                     .font(.headline)
                 Text(message)
                     .font(.subheadline)

@@ -13,23 +13,23 @@ struct AutomationView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         AutomationToggleRow(
                             title: "Check new downloads",
-                            detail: "Files downloaded by browsers, Mail, AirDrop and Messages are scanned as soon as they finish. Only threats are reported.",
+                            detail: "Checks files from browsers, Mail, AirDrop and Messages once they finish downloading. Files you copy in yourself aren't checked unless they came from the internet.",
                             systemImage: "arrow.down.circle",
                             status: model.downloadsGuardStatus,
                             isOn: Binding(get: { model.downloadsGuardEnabled }, set: { model.setDownloadsGuard($0) })
                         )
                         Divider()
                         AutomationToggleRow(
-                            title: "Watch the selected target",
-                            detail: model.watchedURL?.path ?? model.scanTarget?.path ?? "Choose a scan target on the Scan page first.",
+                            title: "Folder Watch",
+                            detail: (model.watchedURL ?? model.scanTarget).map { "Checks every file that changes in \($0.path)." } ?? "Choose a folder on the Scan page first.",
                             systemImage: "eye",
                             status: model.folderWatchStatus,
                             isOn: Binding(get: { model.folderWatchEnabled }, set: { model.setFolderWatch($0) })
                         )
                         Divider()
                         AutomationToggleRow(
-                            title: "Offer to scan connected drives",
-                            detail: "When a USB drive or disk image is connected, a notification offers to scan it. Drives are never scanned automatically.",
+                            title: "Ask to scan connected drives",
+                            detail: "Sends a notification when you connect a USB drive or open a disk image. Nothing is scanned until you say so.",
                             systemImage: "externaldrive.badge.plus",
                             status: nil,
                             isOn: Binding(
@@ -39,8 +39,8 @@ struct AutomationView: View {
                         )
                         Divider()
                         AutomationToggleRow(
-                            title: "Pause background scans on low battery",
-                            detail: "Scheduled scans, Folder Watch and download checks wait while in Low Power Mode, below 20% battery or when the Mac is hot.",
+                            title: "Wait when the battery is low",
+                            detail: "Scheduled scans and Folder Watch wait if the battery is below 20%, Low Power Mode is on, or your Mac is hot.",
                             systemImage: "battery.25",
                             status: nil,
                             isOn: Binding(
@@ -51,18 +51,16 @@ struct AutomationView: View {
                     }
                     .padding(.vertical, 4)
                 } label: {
-                    FieldLabel(
-                        "While ClamAV Studio Is Open",
-                        helpTitle: "Watching",
-                        helpMessage: "These checks run while the app is open (it can stay in the menu bar). Only changed files are scanned, using the fast engine, so they cost very little."
-                    )
+                    Text("While ClamAV Studio is open")
                 }
 
                 GroupBox {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text(model.schedules.isEmpty ? "No schedules yet." : "\(model.schedules.count) schedule(s)")
+                            Text("Schedules run while ClamAV Studio is open. To run one when it's closed, choose Run in Background from its menu.")
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             Button {
                                 isAddingSchedule = true
@@ -74,8 +72,8 @@ struct AutomationView: View {
                         if model.schedules.isEmpty {
                             EmptyStateView(
                                 systemImage: "calendar.badge.clock",
-                                title: "No Schedules",
-                                detail: "A daily Quick Scan is a good start."
+                                title: "No schedules yet",
+                                detail: "A daily Quick Scan is a good place to start."
                             )
                             .frame(maxWidth: .infinity, minHeight: 150)
                         } else {
@@ -93,11 +91,7 @@ struct AutomationView: View {
                     }
                     .padding(.vertical, 4)
                 } label: {
-                    FieldLabel(
-                        "Schedules",
-                        helpTitle: "Schedules",
-                        helpMessage: "Schedules run while ClamAV Studio is open. Choose Run in Background so macOS runs them even when the app is closed, including a missed run after the Mac wakes."
-                    )
+                    Text("Schedules")
                 }
             }
             .padding(24)
@@ -196,7 +190,7 @@ private struct ScheduleRow: View {
                 Button(schedule.isEnabled ? "Pause" : "Resume") { model.toggleSchedule(schedule) }
                 Divider()
                 if launchAgentStatus?.isInstalled == true {
-                    Button("Run Only While App Is Open") { model.uninstallLaunchAgent(for: schedule) }
+                    Button("Run Only While Open") { model.uninstallLaunchAgent(for: schedule) }
                 } else {
                     Button("Run in Background…") { model.installLaunchAgent(for: schedule) }
                 }
@@ -219,9 +213,9 @@ private struct ScheduleRow: View {
             : "Paused"
         let mode: String
         if let launchAgentStatus, launchAgentStatus.isInstalled {
-            mode = launchAgentStatus.isLoaded ? "runs in the background" : "background agent paused"
+            mode = launchAgentStatus.isLoaded ? "runs in the background" : "background runs paused"
         } else {
-            mode = "runs while the app is open"
+            mode = "runs while ClamAV Studio is open"
         }
         return "\(next) · \(mode)"
     }
@@ -248,7 +242,7 @@ private struct ScheduleEditor: View {
                 Picker("Scan", selection: $preset) {
                     Text("Quick Scan").tag(ScanPreset.quick)
                     Text("Full Scan").tag(ScanPreset.full)
-                    Text(model.scanTarget.map { "Target: \($0.lastPathComponent)" } ?? "Selected target").tag(ScanPreset.custom)
+                    Text(model.scanTarget.map { "\($0.lastPathComponent)" } ?? "A folder (choose one on the Scan page)").tag(ScanPreset.custom)
                 }
                 .disabled(schedule != nil)
 
@@ -280,7 +274,7 @@ private struct ScheduleEditor: View {
             .formStyle(.grouped)
 
             if preset == .custom, model.scanTarget == nil, schedule == nil {
-                Text("Choose a target on the Scan page first.")
+                Text("Choose a folder on the Scan page first.")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }

@@ -17,7 +17,7 @@ struct FirstRunAssistantView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Set Up ClamAV Studio")
                         .font(.title.weight(.semibold))
-                    Text("The scanner, malware definitions, and a target must be ready before the first trustworthy scan.")
+                    Text("ClamAV Studio needs the ClamAV scanner and its malware definitions before your first scan.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -38,18 +38,18 @@ struct FirstRunAssistantView: View {
 
                     GroupBox {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("How do you want to use ClamAV Studio?")
+                            Text("Which view would you like?")
                                 .font(.headline)
                             Picker("Interface", selection: Binding(
                                 get: { model.interfaceMode },
                                 set: { model.setInterfaceMode($0) }
                             )) {
-                                Text("Keep it simple: three scan buttons and plain-language results").tag(InterfaceMode.simple)
-                                Text("Show me everything: engines, profiles, schedules and diagnostics").tag(InterfaceMode.advanced)
+                                Text("Simple: one page with the scan buttons and your results").tag(InterfaceMode.simple)
+                                Text("Advanced: adds engines, custom schedules and diagnostics").tag(InterfaceMode.advanced)
                             }
                             .pickerStyle(.radioGroup)
                             .labelsHidden()
-                            Text("You can switch any time from the View menu or Settings.")
+                            Text("You can switch later from the View menu or Settings.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -66,9 +66,9 @@ struct FirstRunAssistantView: View {
                                     .foregroundStyle(.secondary)
                                     .frame(width: 30)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("Scan result alerts")
+                                    Text("Notifications")
                                         .font(.headline)
-                                    Text("Optional notifications can report malware, incomplete scans, completed scans, and definition updates.")
+                                    Text("Hear about threats and finished scans when the window is closed.")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -76,7 +76,7 @@ struct FirstRunAssistantView: View {
                                 Button {
                                     model.enableNotifications()
                                 } label: {
-                                    Label("Enable", systemImage: "bell.badge")
+                                    Text("Turn On")
                                 }
                             }
                             .padding(.vertical, 4)
@@ -89,7 +89,7 @@ struct FirstRunAssistantView: View {
             Divider()
 
             HStack {
-                Button("Continue Later") {
+                Button("Not Now") {
                     model.postponeFirstRun()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -108,7 +108,7 @@ struct FirstRunAssistantView: View {
                     Button {
                         model.completeFirstRun()
                     } label: {
-                        Label("Start Using ClamAV Studio", systemImage: "checkmark")
+                        Text("Get Started")
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)

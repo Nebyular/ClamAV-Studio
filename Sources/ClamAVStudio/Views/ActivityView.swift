@@ -1,39 +1,22 @@
 import SwiftUI
 
-struct ActivityView: View {
+/// The app's own event log, shown at the end of Diagnostics.
+struct ActivityList: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        ScrollView {
-            GroupBox {
-                if model.activity.isEmpty {
-                    EmptyStateView(
-                        systemImage: "list.bullet.rectangle",
-                        title: "No Activity",
-                        detail: "Operational events will appear here."
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 220)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(model.activity) { entry in
-                            ActivityRow(entry: entry)
-                            if entry.id != model.activity.last?.id {
-                                Divider()
-                            }
-                        }
+        GroupBox {
+            LazyVStack(spacing: 0) {
+                ForEach(model.activity) { entry in
+                    ActivityRow(entry: entry)
+                    if entry.id != model.activity.last?.id {
+                        Divider()
                     }
                 }
-            } label: {
-                FieldLabel(
-                    "Activity",
-                    helpTitle: "Activity",
-                    helpMessage: "Activity is a local event log for installs, updates, scans, quarantines, and setup problems."
-                )
             }
-            .padding(24)
-            .frame(maxWidth: 980, alignment: .leading)
+        } label: {
+            Text("Recent activity")
         }
-        .navigationTitle("Activity")
     }
 }
 

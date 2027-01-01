@@ -19,7 +19,7 @@ public struct ClamdClient: Sendable {
     public var socketPath: String
     public var receiveTimeoutSeconds: Int32
 
-    public init(socketPath: String, receiveTimeoutSeconds: Int32 = 300) {
+    public init(socketPath: String, receiveTimeoutSeconds: Int32 = 900) {
         self.socketPath = socketPath
         self.receiveTimeoutSeconds = receiveTimeoutSeconds
     }
@@ -38,14 +38,16 @@ public struct ClamdClient: Sendable {
     }
 
     /// Scans an already-open file descriptor. The caller keeps ownership of `fd`.
-    public func scan(fileDescriptor fd: Int32) throws -> ClamdVerdict {
+    /// A large file can take minutes, so `isCancelled` is checked while waiting.
+    public func scan(fileDescriptor fd: Int32, isCancelled: () -> Bool = { false }) throws -> ClamdVerdict {
         let sock = try connect()
         defer { Darwin.close(sock) }
 
         try send(sock, "zFILDES")
         guard clamd_send_fd(sock, fd) == 0 else {
-            throw ClamdClientError.io("Could not hand the file to the scanning engine", errno)
+            throw ClamdClientError.io("Couldn't pass the file to the engine", errno)
         }
+        try waitForReply(sock, isCancelled: isCancelled)
         return Self.parseVerdict(try readReply(sock))
     }
 
@@ -78,7 +80,7 @@ public struct ClamdClient: Sendable {
         if trimmed.hasSuffix(" ERROR") {
             return .error(message: String(trimmed.dropLast(" ERROR".count)))
         }
-        return .error(message: trimmed.isEmpty ? "The scanning engine returned no answer." : trimmed)
+        return .error(message: trimmed.isEmpty ? "The engine returned no answer." : trimmed)
     }
 
     // MARK: - Transport
@@ -93,7 +95,7 @@ public struct ClamdClient: Sendable {
     private func connect() throws -> Int32 {
         let sock = clamd_connect(socketPath, receiveTimeoutSeconds)
         guard sock >= 0 else {
-            throw ClamdClientError.io("Could not connect to the scanning engine", errno)
+            throw ClamdClientError.io("Couldn't connect to the engine", errno)
         }
         return sock
     }
@@ -105,7 +107,23 @@ public struct ClamdClient: Sendable {
             clamd_write_all(sock, buffer.baseAddress, buffer.count)
         }
         guard status == 0 else {
-            throw ClamdClientError.io("Could not talk to the scanning engine", errno)
+            throw ClamdClientError.io("Lost contact with the engine", errno)
+        }
+    }
+
+    private func waitForReply(_ sock: Int32, isCancelled: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(TimeInterval(receiveTimeoutSeconds))
+        var event = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
+        while true {
+            let ready = poll(&event, 1, 250)
+            if ready > 0 { return }
+            if ready < 0, errno != EINTR {
+                throw ClamdClientError.io("Lost contact with the engine", errno)
+            }
+            if isCancelled() { throw CancellationError() }
+            if Date() > deadline {
+                throw ClamdClientError.io("The engine didn't answer in time", ETIMEDOUT)
+            }
         }
     }
 
@@ -122,7 +140,7 @@ public struct ClamdClient: Sendable {
             }
             if count == 0 { break }
             if errno == EINTR { continue }
-            throw ClamdClientError.io("The scanning engine did not answer in time", errno)
+            throw ClamdClientError.io("The engine didn't answer in time", errno)
         }
         return String(decoding: reply, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -196,13 +214,13 @@ public enum UnreadableReason: String, Codable, Equatable, Sendable {
     public var displayText: String {
         switch self {
         case .permission:
-            return "macOS did not allow ClamAV Studio to read it."
+            return "macOS didn't let ClamAV Studio read it."
         case .protectedByMacOS:
-            return "Private to macOS; readable only with Full Disk Access."
+            return "Needs Full Disk Access."
         case .missing:
-            return "It disappeared before it could be scanned."
+            return "It was gone before it could be checked."
         case .other:
-            return "It could not be read."
+            return "It couldn't be read."
         }
     }
 }
