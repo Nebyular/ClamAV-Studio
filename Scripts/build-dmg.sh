@@ -35,11 +35,17 @@ ClamAV Studio does not bundle ClamAV and does not move or delete files unless
 you explicitly choose a quarantine or delete action.
 NOTE
 
-diskutil image create from \
-  --format UDZO \
-  --volumeName "$VOLUME_NAME" \
-  "$STAGE_DIR" \
-  "$DMG_PATH"
+# Older versions of diskutil can't name the volume, so they use hdiutil instead.
+DISKUTIL_HELP="$(diskutil image create from --help 2>&1 || true)"
+if [[ "$DISKUTIL_HELP" == *--volumeName* ]]; then
+  diskutil image create from \
+    --format UDZO \
+    --volumeName "$VOLUME_NAME" \
+    "$STAGE_DIR" \
+    "$DMG_PATH"
+else
+  hdiutil create -format UDZO -volname "$VOLUME_NAME" -srcfolder "$STAGE_DIR" "$DMG_PATH"
+fi
 
 if [[ -n "$DMG_SIGN_IDENTITY" ]]; then
   codesign --force --sign "$DMG_SIGN_IDENTITY" "$DMG_PATH"
