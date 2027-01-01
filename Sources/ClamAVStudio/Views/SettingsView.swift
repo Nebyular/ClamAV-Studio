@@ -78,17 +78,13 @@ struct GeneralSettingsView: View {
                     Button("Check for Updates") { model.checkForAppUpdate() }
                         .disabled(!model.canCheckForAppUpdates)
 
-                    if model.latestAppUpdate?.isNewerThanCurrent == true,
-                       model.latestAppUpdate?.diskImage != nil {
-                        Button("Download Update") { model.downloadLatestAppUpdate() }
+                    if let update = model.availableAppUpdate {
+                        Button("Install Update…") { model.askToInstall(update) }
                             .buttonStyle(.borderedProminent)
-                            .disabled(model.appUpdateDownloadInProgress)
+                            .disabled(!model.canCheckForAppUpdates)
                     }
 
-                    Button("See All Releases") { model.openAppUpdateReleasePage() }
-                        .disabled(model.appUpdateReleaseURLToOpen == nil)
-
-                    if model.appUpdateCheckInProgress || model.appUpdateDownloadInProgress {
+                    if model.appUpdateCheckInProgress || model.appUpdateInstallInProgress {
                         ProgressView().controlSize(.small)
                     }
                 }

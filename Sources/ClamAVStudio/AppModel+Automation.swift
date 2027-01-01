@@ -21,6 +21,7 @@ extension AppModel {
                 guard let self else { return }
                 self.runDueSchedules()
                 self.runAutomaticDefinitionUpdateIfNeeded()
+                self.checkForAppUpdatesIfDue()
                 self.refreshLaunchAgentStatuses()
                 self.reloadReports()
             }
@@ -639,7 +640,7 @@ extension AppModel {
             if watchedURL == nil { watchedURL = bookmarkStore.resolve(.watchedFolder) }
             startFolderWatch()
         }
-        guard externalDrivePromptEnabled, let url else { return }
+        guard externalDrivePromptEnabled, let url, !AppUpdateInstaller.isUpdateImage(url) else { return }
         let keys: Set<URLResourceKey> = [.volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeNameKey]
         guard let values = try? url.resourceValues(forKeys: keys),
               values.volumeIsLocal == true,

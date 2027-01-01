@@ -1,98 +1,110 @@
-# ClamAV Studio
-
-ClamAV Studio is a native macOS app for running local ClamAV scans without making users learn command-line flags or config paths first.
-
-It is built with SwiftUI and AppKit integration, so the app uses platform-native sidebars, toolbars, grouped settings, save panels, notifications, accessibility behavior, and system materials instead of a web wrapper.
-
-<p>
-  <img src="docs/images/overview.png" alt="ClamAV Studio overview screen" width="49%">
-  <img src="docs/images/scan.png" alt="ClamAV Studio scan screen" width="49%">
+<p align="center">
+  <img src="docs/images/icon.png" alt="ClamAV Studio icon" width="128">
 </p>
 
-## Status
+<h1 align="center">ClamAV Studio</h1>
 
-Version `0.2.0` is the current release line. `0.3.0` (this branch) adds the fast scan engine, Simple and Advanced interfaces, scan presets and macOS-aware scanning. See `CHANGELOG.md`.
+<p align="center">A Mac app for finding malware with ClamAV, without using Terminal.</p>
 
-The `0.2.0` DMG is ad-hoc signed, so macOS refuses to open it until the user approves it in Privacy & Security. Builds from `0.3.0` on are signed with a Developer ID. They still need to be notarized before release.
+<p align="center">
+  <img src="docs/images/home.png" alt="The Home page after a Quick Scan that found no threats" width="720">
+</p>
 
-## What It Does
+ClamAV Studio puts a native Mac interface on [ClamAV](https://www.clamav.net), the open-source malware scanner. It helps you install ClamAV through Homebrew or MacPorts, keeps its malware definitions up to date, and explains what a scan found.
 
-- Has two interfaces. **Simple** is a single page with the scan buttons, your results and protection switches. **Advanced** adds a sidebar, scan engines, custom schedules, exclusions, YARA and diagnostics. Switch with View › Show Advanced Interface (⌥⌘A).
-- Scans with a private, app-managed ClamAV engine (`clamd`) that keeps signatures loaded and uses every processor core. Files are opened by the app and handed to clamd by descriptor, so macOS privacy permissions stay with ClamAV Studio. Falls back to `clamscan` when clamd is not installed.
-- Walks files the way macOS expects: it skips the signed system volume, other drives, Time Machine data and iCloud/File Provider placeholders (which would otherwise be downloaded), and it reports exactly what could not be read and why.
-- Scans what you drop onto the window or Dock icon, or choose from Finder's Services menu ("Scan with ClamAV Studio").
-- Optionally checks new downloads as soon as they finish, offers to scan connected drives, and runs daily or weekly schedules in the background, pausing on low battery.
-- Guides first-time setup when ClamAV is missing, or definitions are empty. ClamAV itself comes from Homebrew or MacPorts.
-- Detects common Homebrew, MacPorts, and system paths for `clamscan`, `clamd`, `freshclam`, YARA, and ClamAV definitions.
-- Runs YARA scans with your own rules (Advanced only).
-- Explains each detection in plain words, and can look it up on VirusTotal in your browser. Only the file's SHA-256 is sent, and only when you click.
-- Can also report unwanted apps such as adware. This is off by default.
-- Lists what opens by itself on your Mac and who signed it.
-- Continues a Full Scan that was stopped, skipping files that haven't changed.
-- Shows a tick in the menu bar when nothing needs doing, a red cross for threats, and an orange alert for anything else that needs you.
-- Can open at login and wait in the menu bar.
-- Adds Start Quick Scan, Scan Files and Update Malware Definitions to the Shortcuts app.
-- Keeps YARA and manual path overrides behind advanced/specialist controls.
-- Updates ClamAV definitions through `freshclam` once a day, including before background scans, and shows their date in the menu bar.
-- Shows live scan progress, cancellation, summaries, findings, coverage alerts, errors, and bounded command output.
-- Distinguishes no threats, threats found, incomplete scans, and failed scans.
-- Lets you choose the largest file to scan (400 MB, 1 GB or 2 GB), and whether to be warned about files over it.
-- Sends native macOS notifications for scan start, completion, malware, failures, definition activity, and engine updates.
-- Provides explicit checksum-verified quarantine, Restore As, and confirmed permanent deletion.
-- Saves each scan report independently, migrates or clears history on request, and exports readable reports.
-- Lets users quarantine a detection or ignore it, either once or always. Always ignoring is tied to the file's exact contents, so a changed file is reported again.
-- Supports in-app schedules and optional user LaunchAgent schedules using the bundled CLI helper.
-- Watches a folder you choose while the app is open, and remembers it between launches.
-- Exports diagnostics for support: detected paths, readiness checks, recent activity, and recent command output.
-- Checks GitHub Releases on launch, offers remind/skip choices, and verifies the selected ARM64 DMG before opening it.
+It scans when you ask, on a schedule, or when a download finishes. It doesn't watch every file as it opens, so it isn't a real-time antivirus.
 
-## Safety Model
+## Install
 
-ClamAV Studio is intentionally conservative:
+Download the disk image from the [latest release](https://github.com/Nebyular/ClamAV-Studio/releases/latest) and drag ClamAV Studio to Applications. The first time you open it, an assistant helps you install ClamAV.
 
-- It does not bundle ClamAV.
-- It does not silently install ClamAV.
-- It does not automatically quarantine or delete files.
-- A scan with read errors is never shown as clean. Files that vanished, that macOS won't let it read, or that are over the size limit don't change the result by themselves, but they are counted and listed in its details. If nothing could be checked, or a file you chose was too large, the scan is shown as incomplete.
-- It previews package-manager engine updates before running them.
-- It hides research-focused YARA scanning unless advanced options are enabled.
-- It stores security-scoped bookmarks only for user-approved paths needed by scans and schedules.
-- It keeps quarantine files non-executable with private permissions and verifies their recorded SHA-256 digest before restore.
-- It does not provide always-on or kernel-level real-time protection.
+If macOS blocks the app, the release was made before builds were notarized by Apple. You can approve it in System Settings › Privacy & Security. [CHANGELOG.md](CHANGELOG.md) lists what has changed in each release.
+
+## Features
+
+### Scanning
+
+- **Quick Scan** checks the places malware usually lands, and **Full Scan** covers your home folder, apps and shared folders. You can also pick files and folders, drop them on the window or Dock icon, or use Scan with ClamAV Studio in Finder's Services menu.
+- The Fast Engine keeps ClamAV loaded between scans and uses every processor core. In testing it was about five times faster than running `clamscan`.
+- If you stop a Full Scan, you can continue it later. Files that haven't changed are skipped.
+- Scans leave out the signed system volume, other drives, Time Machine backups and files that are only in iCloud, which macOS would otherwise have to download.
+- You can choose the largest file to scan (400 MB, 1 GB or 2 GB), leave out folders, and look for unwanted apps such as adware. Looking for unwanted apps is off by default.
+
+### When something is found
+
+<p align="center">
+  <img src="docs/images/threat.png" alt="A detected test file with Ignore and Quarantine buttons" width="720">
+</p>
+
+- Each detection comes with a plain explanation. You can look it up on VirusTotal, which opens in your browser and gets only the file's SHA-256.
+- **Quarantine** moves the file somewhere it can't run. You can restore it later, and its checksum is verified first.
+- **Ignore** works once or always. Always ignoring applies to the file's exact contents, so you'll hear about it again if the file changes.
+- Nothing is quarantined or deleted until you choose it.
+
+### Automatic checks
+
+<p align="center">
+  <img src="docs/images/automation.png" alt="The Automation page in the Advanced interface" width="720">
+</p>
+
+- Check new downloads once they finish, or watch a folder you choose.
+- Get asked about scanning a USB drive when you connect it.
+- Run daily or weekly scans, even when the app is closed. Scheduled scans can wait if the battery is low.
+- Update malware definitions every day.
+- See which programs start by themselves on your Mac, and who signed them.
+- Use Start Quick Scan, Scan Files and Update Malware Definitions in the Shortcuts app.
+
+### In the menu bar
+
+<img src="docs/images/menu-bar.png" alt="The ClamAV Studio menu, with its status at the top" width="300" align="right">
+
+The icon shows how things stand:
+
+- A tick means nothing needs your attention.
+- A red cross means a threat was found.
+- An orange alert means something else needs you, such as old definitions.
+
+Closing the window leaves the app running here. It can also open at login and wait in the menu bar.
+
+<br clear="right">
+
+### Simple and Advanced
+
+**Simple** is one page with the scan buttons, your results and a few switches. **Advanced** adds a sidebar with exclusions, custom schedules, scan engine choices, diagnostics and [YARA](https://virustotal.github.io/yara/) scans with your own rules. Switch in View › Show Advanced Interface (⌥⌘A).
+
+### App updates
+
+The app looks for a new version each time it opens, and every 24 hours while it stays open. If you agree to install it, the app updates itself and reopens.
+
+## Safety
+
+- ClamAV isn't included. The app shows you the install command before running it, and the exact package manager command before updating the engine.
+- A scan that hit read errors is never shown as clean. Files that disappeared, that macOS won't let the app read, or that are over the size limit don't change the result, but the scan's details list them. If nothing could be checked, or a file you picked was too large, the scan is shown as incomplete.
+- App updates are installed only if they're newer and signed by this project's developer.
 
 ## Requirements
 
-- macOS 13 or newer.
-- Apple Command Line Tools or Xcode with Swift 5.9 or newer.
-- ClamAV installed separately when scanning, usually with Homebrew:
+- macOS 13 or newer, on a Mac with Apple silicon.
+- ClamAV, which the app can install for you through Homebrew or MacPorts. To do it yourself:
 
 ```sh
 brew install clamav
 ```
 
-Homebrew may install ClamAV with `freshclam.conf.sample` but no active `freshclam.conf`. ClamAV Studio detects that first-run state and can update definitions with an app-generated updater config.
+Homebrew doesn't create a `freshclam.conf`, which ClamAV needs for updating definitions. ClamAV Studio makes its own, so you don't have to.
 
-## First Run
-
-The first-run assistant and Home screen check:
-
-- scanner availability
-- updater availability
-- definition readiness
-- scan target selection
-
-The primary setup action runs the next recommended step, such as installing ClamAV through the detected package manager, updating definitions, or choosing a target. Notification permission is requested only when the user explicitly enables or tests notifications.
+The first time you open the app, an assistant checks for ClamAV and its definitions and offers the next step. Notification permission is only requested when a feature needs it.
 
 ## Build
 
-Run directly from SwiftPM:
+You need Xcode or the Apple Command Line Tools, with Swift 5.9 or newer. To run it directly:
 
 ```sh
 swift build
 swift run ClamAVStudio
 ```
 
-In managed or sandboxed shells, SwiftPM may need sandboxing disabled and module caches redirected into the repo:
+If SwiftPM can't run its own sandbox, turn it off and keep the module caches in the repo:
 
 ```sh
 env CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" \
@@ -102,7 +114,7 @@ env CLANG_MODULE_CACHE_PATH="$PWD/.build/module-cache" \
 
 ## Checks
 
-Parser and command-generation coverage is available as a small executable check:
+The checks are a small program:
 
 ```sh
 swift run ClamAVCoreChecks
@@ -114,7 +126,7 @@ With ClamAV installed, an end-to-end check starts a private clamd, scans an EICA
 CLAMAV_STUDIO_INTEGRATION=1 swift run ClamAVCoreChecks
 ```
 
-The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, always-ignored files, resumed scans, startup items, YARA validation and error handling, updater configuration, and engine commands.
+The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, always-ignored files, resumed scans, startup items, app updates, YARA validation and error handling, updater configuration, and engine commands.
 
 ## Package A Local App
 
@@ -145,29 +157,23 @@ Configure GitHub Releases update checks at build time:
 
 ```sh
 GITHUB_REPOSITORY=nebyular/ClamAV-Studio \
-MARKETING_VERSION=0.2.0 \
-BUILD_NUMBER=2 \
 SWIFTPM_DISABLE_SANDBOX=1 \
 bash Scripts/build-app.sh
 ```
 
-The `GITHUB_REPOSITORY` value writes these bundle keys into the packaged app:
+The `GITHUB_REPOSITORY` value writes this bundle key into the packaged app:
 
-- `CSReleaseURL`: the human-facing GitHub Releases page.
 - `CSLatestReleaseAPIURL`: the GitHub API endpoint for the latest release.
 
-If `GITHUB_REPOSITORY` is not set, the build script tries to derive it from a GitHub `origin` remote and then falls back to `nebyular/ClamAV-Studio`. You can also set `APP_RELEASES_URL` and `APP_LATEST_RELEASE_API_URL` directly when hosting releases somewhere else.
+If `GITHUB_REPOSITORY` is not set, the build script tries to derive it from a GitHub `origin` remote and then falls back to `nebyular/ClamAV-Studio`. You can also set `APP_LATEST_RELEASE_API_URL` directly when hosting releases somewhere else.
 
-On launch, the app checks the configured GitHub Releases feed in the background, with a six-hour throttle. It only opens an update window when a newer release is available; manual checks from Settings or the app menu always show the result.
+When someone agrees to an update, the app:
 
-When a compatible DMG asset is available, **Download & Verify**:
+1. Downloads the ARM64 DMG and checks its size and the SHA-256 digest supplied by GitHub.
+2. Copies the app out of it and checks that it is signed with this project's Developer ID, has the same bundle identifier and is the newer version GitHub listed.
+3. Waits for any running scan to finish, replaces the installed app and reopens it. If the swap fails, the old app is put back.
 
-1. Downloads the ARM64 DMG into Downloads.
-2. Verifies its exact byte size.
-3. Verifies the SHA-256 digest supplied by GitHub.
-4. Opens the verified DMG for the user.
-
-The app does not silently replace itself. This keeps the update path understandable and works for ad-hoc releases without claiming notarized trust.
+A release must therefore be signed with the Developer ID in `AppUpdateInstaller.developerTeam`. Forks that publish their own updates need to change it. Older releases without this updater need the new DMG installed by hand once.
 
 ## Signing, DMG, And Release
 
@@ -197,10 +203,10 @@ Developer ID signing:
 SIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)" bash Scripts/sign-app.sh
 ```
 
-Notarize with a stored notarytool profile (create it once with `xcrun notarytool store-credentials`; the password is never passed on the command line):
+Notarize with a stored notarytool profile (create it once with `xcrun notarytool store-credentials`; one profile works for every app from the same team):
 
 ```sh
-KEYCHAIN_PROFILE=clamav-studio-notary bash Scripts/notarize-app.sh
+KEYCHAIN_PROFILE=your-profile bash Scripts/notarize-app.sh
 ```
 
 Release order: `build-app.sh` → `sign-app.sh` → `notarize-app.sh` → `build-dmg.sh` (with `DMG_SIGN_IDENTITY`) → `DMG_PATH=… notarize-app.sh` to notarize and staple the DMG.
@@ -224,18 +230,6 @@ bash Scripts/verify-release.sh
 - `Packaging`: entitlements and release packaging inputs.
 - `.github/workflows`: macOS build and behavior checks.
 - `docs`: release checklist and macOS design notes.
-
-## Design Direction
-
-The app follows native macOS conventions:
-
-- `NavigationSplitView` for the Advanced sidebar and `NavigationStack` for the single-page Simple interface.
-- Standard toolbar and command menu actions.
-- Grouped forms for settings and operational controls.
-- SF Symbols for action and status glyphs.
-- System materials for platform-consistent depth and future visual compatibility.
-- Plain-language help beside technical controls.
-- High-contrast status language for security outcomes.
 
 ## License
 

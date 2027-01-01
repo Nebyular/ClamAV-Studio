@@ -2,7 +2,7 @@
 
 Notable changes to ClamAV Studio are recorded here.
 
-## Unreleased (0.3.0)
+## 0.3.0 - 2027-01-02
 
 ### Added
 
@@ -23,6 +23,7 @@ Notable changes to ClamAV Studio are recorded here.
 - A stopped Full Scan can continue later, skipping files that haven't changed. This works for a week.
 - Open at login, offered when you turn on something that only works while the app is open.
 - Shortcuts actions: Start Quick Scan, Scan Files and Update Malware Definitions.
+- Updates install themselves once you agree, then the app reopens. Only a newer version signed by the developer is accepted.
 - An About window with the version and licence.
 - Quarantine All, Restore to original location, cached integrity checks, History search, filters and per-report delete.
 
@@ -30,9 +31,12 @@ Notable changes to ClamAV Studio are recorded here.
 
 - ClamAV Daemon mode, its setup steps, and the Balanced, Deep, Archives and Multiscan profiles. The Fast Engine replaces them. Old schedules move to it, and old reports still open.
 - The This Mac section in Diagnostics.
+- See All Releases, now that the app installs updates itself.
 
 ### Changed
 
+- Exported diagnostics show your home folder as `~`, so they don't include your account name.
+- App updates are checked at every launch and every 24 hours.
 - The menu bar icon shows a tick when nothing needs doing, a red cross for threats, and an orange alert for anything else that needs you. Its menu starts with the same status.
 - Folder Watch has its own folder, and remembers it and its switch between launches.
 - Scans that run in the background update definitions first, at most once a day.

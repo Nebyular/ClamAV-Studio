@@ -20,6 +20,21 @@ struct AppUpdateInfo: Equatable {
     var isNewerThanCurrent: Bool {
         VersionComparator.compare(latestVersion, currentVersion) == .orderedDescending
     }
+
+    /// "0.3.0" for a release tagged "v0.3.0".
+    var displayVersion: String {
+        latestVersion.hasPrefix("v") ? String(latestVersion.dropFirst()) : latestVersion
+    }
+
+    /// The start of the release notes, without the Markdown marks an alert can't show.
+    var plainReleaseNotes: String {
+        let text = releaseNotes
+            .replacingOccurrences(of: "(?m)^#+\\s*", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "(?m)^[-*] ", with: "• ", options: .regularExpression)
+            .replacingOccurrences(of: "[*`]", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count > 500 ? text.prefix(500) + "…" : text
+    }
 }
 
 struct AppUpdateService {
@@ -65,10 +80,9 @@ struct AppUpdateService {
         )
     }
 
-    func download(
-        _ asset: AppUpdateAsset,
-        to directory: URL
-    ) async throws -> URL {
+    /// Downloads to a folder of its own and checks the size and checksum.
+    /// The caller removes the folder.
+    func download(_ asset: AppUpdateAsset) async throws -> URL {
         var request = URLRequest(url: asset.downloadURL)
         request.timeoutInterval = 120
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
@@ -97,18 +111,14 @@ struct AppUpdateService {
             }
         } else {
             throw ClamAVError.commandFailed(
-                "GitHub didn't provide a checksum, so the update wasn't opened."
+                "GitHub didn't provide a checksum, so the update wasn't installed."
             )
         }
 
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var destination = directory.appendingPathComponent(asset.name)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            let stem = destination.deletingPathExtension().lastPathComponent
-            destination = directory.appendingPathComponent(
-                "\(stem)-\(Int(Date().timeIntervalSince1970)).\(destination.pathExtension)"
-            )
-        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ClamAVStudio-update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent("update.dmg")
         try FileManager.default.moveItem(at: temporaryURL, to: destination)
         return destination
     }
@@ -155,33 +165,5 @@ private struct GitHubReleaseAsset: Decodable {
         case browserDownloadURL = "browser_download_url"
         case size
         case digest
-    }
-}
-
-private enum VersionComparator {
-    static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        let leftComponents = numericComponents(from: lhs)
-        let rightComponents = numericComponents(from: rhs)
-
-        guard !leftComponents.isEmpty, !rightComponents.isEmpty else {
-            return lhs.localizedStandardCompare(rhs)
-        }
-
-        let count = max(leftComponents.count, rightComponents.count)
-        for index in 0..<count {
-            let left = index < leftComponents.count ? leftComponents[index] : 0
-            let right = index < rightComponents.count ? rightComponents[index] : 0
-            if left > right { return .orderedDescending }
-            if left < right { return .orderedAscending }
-        }
-        return .orderedSame
-    }
-
-    private static func numericComponents(from version: String) -> [Int] {
-        var trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        while let first = trimmed.first, first == "v" || first == "V" {
-            trimmed.removeFirst()
-        }
-        return trimmed.split { !$0.isNumber }.compactMap { Int($0) }
     }
 }

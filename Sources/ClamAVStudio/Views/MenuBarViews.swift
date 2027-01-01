@@ -90,6 +90,11 @@ struct MenuBarContent: View {
         SettingsMenuButton()
         Button("About ClamAV Studio") { AppWindows.shared.show(.about, model: model) }
 
+        if let update = model.availableAppUpdate {
+            Button("Install Version \(update.displayVersion)…") { model.askToInstall(update) }
+                .disabled(!model.canCheckForAppUpdates)
+        }
+
         Divider()
 
         Button("Quit ClamAV Studio") { NSApp.terminate(nil) }

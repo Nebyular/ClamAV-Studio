@@ -279,6 +279,73 @@ private func checkInstallCommand() async throws {
     expect(runner.arguments == ["install", "clamav"], "install arguments")
 }
 
+/// An update must be newer and signed by the developer before it replaces anything.
+private func checkAppUpdates() async throws {
+    expect(VersionComparator.compare("v0.3.0", "0.2.9") == .orderedDescending, "0.3.0 is newer than 0.2.9")
+    expect(VersionComparator.compare("v0.10.0", "0.9.0") == .orderedDescending, "0.10 is newer than 0.9")
+    expect(VersionComparator.compare("v1.0", "1.0.0") == .orderedSame, "1.0 and 1.0.0 are the same")
+
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("update-check-\(UUID().uuidString)")
+    defer { try? files.removeItem(at: root) }
+    func makeApp(_ url: URL, version: String) throws {
+        try files.createDirectory(at: url.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try files.copyItem(atPath: "/usr/bin/true", toPath: url.path + "/Contents/MacOS/tool")
+        let info: NSDictionary = [
+            "CFBundleIdentifier": "io.github.nebyular.clamavstudio",
+            "CFBundleExecutable": "tool",
+            "CFBundleShortVersionString": version
+        ]
+        try info.write(to: url.appendingPathComponent("Contents/Info.plist"))
+    }
+    func version(_ url: URL) -> String? {
+        NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
+    }
+
+    let installed = root.appendingPathComponent("Applications/Studio.app")
+    try makeApp(installed, version: "1.0")
+    let source = root.appendingPathComponent("source")
+    try makeApp(source.appendingPathComponent("Studio.app"), version: "2.0")
+    let runner = ProcessCommandRunner()
+    let signed = try await runner.run(
+        executable: URL(fileURLWithPath: "/usr/bin/codesign"),
+        arguments: ["--force", "--sign", "-", source.appendingPathComponent("Studio.app").path]
+    )
+    expect(signed.terminationStatus == 0, "the fake update is signed ad hoc")
+    let image = root.appendingPathComponent("update.dmg")
+    let made = try await runner.run(
+        executable: URL(fileURLWithPath: "/usr/bin/hdiutil"),
+        arguments: ["create", "-quiet", "-srcfolder", source.path, "-format", "UDZO", image.path]
+    )
+    expect(made.terminationStatus == 0, "the fake disk image is made")
+
+    let installer = AppUpdateInstaller(
+        installedApp: installed,
+        bundleIdentifier: "io.github.nebyular.clamavstudio",
+        currentVersion: "1.0"
+    )
+    expect(installer.obstacle == nil, "an app in a writable folder can be replaced")
+    do {
+        _ = try await installer.prepare(diskImage: image, releaseVersion: "v2.0")
+        expect(false, "an update from someone else is refused")
+    } catch {
+        expect(error.localizedDescription.contains("isn't signed by"), "the refusal is about the signature: \(error)")
+    }
+    expect(version(installed) == "1.0", "a refused update changes nothing")
+
+    let staged = root.appendingPathComponent("staging/new.app")
+    try files.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do {
+        try installer.install(staged)
+        expect(false, "installing a missing app fails")
+    } catch {}
+    expect(version(installed) == "1.0", "the old app is put back when installing fails")
+    try makeApp(staged, version: "2.0")
+    try installer.install(staged)
+    expect(version(installed) == "2.0", "the new app replaces the old one")
+    expect(!files.fileExists(atPath: staged.deletingLastPathComponent().path), "the staging folder is removed")
+}
+
 private func checkDefinitionReadiness() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("clamav-core-checks-\(UUID().uuidString)", isDirectory: true)
@@ -1178,6 +1245,7 @@ checkDefinitionFreshness()
 checkOutcomeSemantics()
 checkEngineUpdatePlanCommands()
 try await checkInstallCommand()
+try await checkAppUpdates()
 try checkDefinitionReadiness()
 try await checkGeneratedFreshclamUpdateArguments()
 try await checkYaraResolutionAndValidation()

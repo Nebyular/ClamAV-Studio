@@ -189,7 +189,16 @@ enum SupportReportBuilder {
         row("Engine preview", tail(model.enginePreviewTranscript))
         row("Engine update", tail(model.engineUpdateTranscript))
 
-        return lines.joined(separator: "\n") + "\n"
+        return hidingHomeFolder(in: lines.joined(separator: "\n") + "\n")
+    }
+
+    /// Diagnostics get shared, and the home folder's path gives away the account name.
+    static func hidingHomeFolder(in text: String, home: String = NSHomeDirectory()) -> String {
+        text.replacingOccurrences(
+            of: NSRegularExpression.escapedPattern(for: home) + "(?![\\w.-])",
+            with: "~",
+            options: .regularExpression
+        )
     }
 
     private static func duration(_ interval: TimeInterval) -> String {

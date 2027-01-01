@@ -37,6 +37,7 @@ if [[ -n "$DMG_PATH" ]]; then
   xcrun notarytool submit "$DMG_PATH" --keychain-profile "$KEYCHAIN_PROFILE" --wait
   xcrun stapler staple "$DMG_PATH"
   xcrun stapler validate "$DMG_PATH"
-  shasum -a 256 "$DMG_PATH" > "$DMG_PATH.sha256"
+  # Only the file name, so the builder's folders don't end up in a published file.
+  (cd "$(dirname "$DMG_PATH")" && shasum -a 256 "$(basename "$DMG_PATH")") > "$DMG_PATH.sha256"
   echo "Notarized and stapled $DMG_PATH"
 fi

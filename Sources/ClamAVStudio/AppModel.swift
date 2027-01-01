@@ -202,7 +202,7 @@ final class AppModel: ObservableObject {
     @Published var notificationDeliveryStatus = "Nothing sent yet."
     @Published private(set) var notificationPreferences: [NotificationEvent: Bool] = [:]
     @Published var appUpdateCheckInProgress = false
-    @Published var appUpdateDownloadInProgress = false
+    @Published var appUpdateInstallInProgress = false
     @Published var appUpdateStatus = "Not checked yet."
     @Published var latestAppUpdate: AppUpdateInfo?
     @Published var quarantineItems: [QuarantineItem] = [] {
@@ -287,7 +287,9 @@ final class AppModel: ObservableObject {
     var folderWatchHasPendingChanges = false
     var scheduleTimer: Timer?
     var watchTimer: Timer?
-    var automaticAppUpdateCheckStarted = false
+    /// When updates were last looked for since the app opened.
+    var lastAppUpdateAttempt: Date?
+    var appUpdateCheckFailed = false
     var reportReloadInProgress = false
     var reportStateRevision = 0
     var surfacedReportWarnings: Set<String> = []
@@ -452,30 +454,6 @@ final class AppModel: ObservableObject {
 
     var currentAppBuild: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-    }
-
-    var appUpdateSourceDescription: String {
-        if let releaseURL = appReleasePageURL {
-            return releaseURL.absoluteString
-        }
-
-        return "This build has no release page."
-    }
-
-    var canCheckForAppUpdates: Bool {
-        !appUpdateCheckInProgress && !appUpdateDownloadInProgress
-    }
-
-    var appUpdateReleaseURLToOpen: URL? {
-        latestAppUpdate?.releaseURL ?? appReleasePageURL
-    }
-
-    var appReleasePageURL: URL? {
-        bundleURL(forInfoKey: "CSReleaseURL")
-    }
-
-    var appLatestReleaseAPIURL: URL? {
-        bundleURL(forInfoKey: "CSLatestReleaseAPIURL")
     }
 
     var setupSteps: [SetupStep] {
@@ -888,145 +866,6 @@ final class AppModel: ObservableObject {
         }
         setupTranscript = "Opened the official Homebrew website and copied: brew install clamav"
         addActivity("Opened the Homebrew guide and copied the command that installs ClamAV.", level: .note)
-    }
-
-    func checkForAppUpdatesOnLaunch() {
-        guard !showsFirstRunAssistant else { return }
-        guard !automaticAppUpdateCheckStarted else { return }
-        automaticAppUpdateCheckStarted = true
-
-        guard appLatestReleaseAPIURL != nil else {
-            appUpdateStatus = "This build can't check for updates."
-            return
-        }
-
-        if let lastCheck = defaults.object(forKey: DefaultsKey.lastAppUpdateCheckAt) as? Date,
-           Date().timeIntervalSince(lastCheck) < 6 * 60 * 60 {
-            appUpdateStatus = "Checked recently."
-            return
-        }
-
-        if let remindAfter = defaults.object(forKey: DefaultsKey.appUpdateRemindAfter) as? Date,
-           remindAfter > Date() {
-            appUpdateStatus = "We'll remind you on \(remindAfter.formatted(date: .abbreviated, time: .shortened))."
-            return
-        }
-
-        // Give SwiftUI a moment to finish presenting the first window before a
-        // possible update alert asks the user to make a decision.
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            checkForAppUpdate(
-                presentResult: true,
-                onlyPresentWhenUpdateAvailable: true
-            )
-        }
-    }
-
-    func checkForAppUpdate(
-        presentResult: Bool = true,
-        onlyPresentWhenUpdateAvailable: Bool = false
-    ) {
-        guard !appUpdateCheckInProgress, !appUpdateDownloadInProgress else { return }
-        guard let apiURL = appLatestReleaseAPIURL else {
-            appUpdateStatus = "This build can't check for updates."
-            if presentResult && !onlyPresentWhenUpdateAvailable {
-                presentInformation(
-                    title: "This build can't check for updates",
-                    message: "It was made without an update address."
-                )
-            }
-            return
-        }
-
-        appUpdateCheckInProgress = true
-        appUpdateStatus = "Checking…"
-
-        Task {
-            do {
-                let update = try await appUpdateService.fetchLatestRelease(
-                    from: apiURL,
-                    currentVersion: currentAppVersion
-                )
-                latestAppUpdate = update
-                appUpdateCheckInProgress = false
-                defaults.set(Date(), forKey: DefaultsKey.lastAppUpdateCheckAt)
-                appUpdateStatus = update.isNewerThanCurrent
-                    ? "Version \(update.latestVersion) is available."
-                    : "ClamAV Studio is up to date."
-                addActivity("Checked app updates: \(appUpdateStatus)", level: .note)
-
-                let skippedVersion = defaults.string(forKey: DefaultsKey.skippedAppUpdateVersion)
-                let shouldSuppressSkippedVersion = onlyPresentWhenUpdateAvailable
-                    && skippedVersion == update.latestVersion
-                if presentResult,
-                   !shouldSuppressSkippedVersion,
-                   (!onlyPresentWhenUpdateAvailable || update.isNewerThanCurrent) {
-                    presentAppUpdateResult(update)
-                }
-                if update.isNewerThanCurrent {
-                    notify(
-                        event: .appUpdate,
-                        title: "ClamAV Studio update available",
-                        body: "Version \(update.latestVersion) is ready to download.",
-                        route: .settings
-                    )
-                }
-            } catch {
-                appUpdateCheckInProgress = false
-                appUpdateStatus = "Couldn't check for updates: \(error.localizedDescription)"
-                addActivity(appUpdateStatus, level: .warning)
-                if presentResult && !onlyPresentWhenUpdateAvailable {
-                    presentInformation(title: "Couldn't check for updates", message: error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func openAppUpdateReleasePage() {
-        guard let url = appUpdateReleaseURLToOpen else {
-            presentInformation(
-                title: "No release page",
-                message: "This build was made without a release page address."
-            )
-            return
-        }
-
-        NSWorkspace.shared.open(url)
-    }
-
-    func downloadLatestAppUpdate() {
-        guard !appUpdateDownloadInProgress else { return }
-        guard let update = latestAppUpdate, let asset = update.diskImage else {
-            presentInformation(
-                title: "No download for this Mac",
-                message: "This release doesn't have an Apple silicon download. The release page will open instead."
-            )
-            openAppUpdateReleasePage()
-            return
-        }
-
-        guard let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
-            fail("Couldn't find your Downloads folder.")
-            return
-        }
-
-        appUpdateDownloadInProgress = true
-        appUpdateStatus = "Downloading \(asset.name)…"
-        Task {
-            do {
-                let destination = try await appUpdateService.download(asset, to: downloads)
-                appUpdateDownloadInProgress = false
-                appUpdateStatus = "Downloaded and verified \(destination.lastPathComponent). It's in your Downloads folder."
-                addActivity(appUpdateStatus, level: .success)
-                NSWorkspace.shared.open(destination)
-            } catch {
-                appUpdateDownloadInProgress = false
-                appUpdateStatus = "Couldn't download the update: \(error.localizedDescription)"
-                addActivity(appUpdateStatus, level: .failure)
-                presentInformation(title: "Couldn't download the update", message: error.localizedDescription)
-            }
-        }
     }
 
     func updateDefinitions(source: String = "Manual") {
@@ -1607,48 +1446,6 @@ final class AppModel: ObservableObject {
         alert.runModal()
     }
 
-    func presentAppUpdateResult(_ update: AppUpdateInfo) {
-        let alert = NSAlert()
-        alert.messageText = update.isNewerThanCurrent
-            ? "ClamAV Studio \(update.latestVersion) Is Available"
-            : "ClamAV Studio Is Up To Date"
-        let releaseDate = update.publishedAt.map {
-            " Published \($0.formatted(date: .abbreviated, time: .shortened))."
-        } ?? ""
-        let notes = update.releaseNotes
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .prefix(500)
-        alert.informativeText = update.isNewerThanCurrent
-            ? "You are running \(update.currentVersion). Latest release: \(update.releaseName).\(releaseDate)\n\n\(notes)"
-            : "You are running \(update.currentVersion), which matches the latest GitHub release."
-        alert.alertStyle = .informational
-        if update.isNewerThanCurrent {
-            alert.addButton(withTitle: update.diskImage == nil ? "Open Release" : "Download & Verify")
-            alert.addButton(withTitle: "Remind Me Tomorrow")
-            alert.addButton(withTitle: "Skip This Version")
-            switch alert.runModal() {
-            case .alertFirstButtonReturn:
-                if update.diskImage == nil {
-                    NSWorkspace.shared.open(update.releaseURL)
-                } else {
-                    downloadLatestAppUpdate()
-                }
-            case .alertSecondButtonReturn:
-                let reminder = Date().addingTimeInterval(24 * 60 * 60)
-                defaults.set(reminder, forKey: DefaultsKey.appUpdateRemindAfter)
-                appUpdateStatus = "We'll remind you on \(reminder.formatted(date: .abbreviated, time: .shortened))."
-            case .alertThirdButtonReturn:
-                defaults.set(update.latestVersion, forKey: DefaultsKey.skippedAppUpdateVersion)
-                appUpdateStatus = "Version \(update.latestVersion) will be skipped."
-            default:
-                break
-            }
-        } else {
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-        }
-    }
-
     /// Reports a problem. It never touches a running scan or update: those
     /// own their task and state and clean up after themselves.
     func fail(_ message: String) {
@@ -2085,8 +1882,6 @@ enum DefaultsKey {
     static let recursiveScan = "recursiveScan"
     static let advancedOptionsEnabled = "advancedOptionsEnabled"
     static let automaticDefinitionUpdatesEnabled = "automaticDefinitionUpdatesEnabled"
-    static let lastAppUpdateCheckAt = "lastAppUpdateCheckAt"
-    static let appUpdateRemindAfter = "appUpdateRemindAfter"
     static let skippedAppUpdateVersion = "skippedAppUpdateVersion"
     static let completedOnboarding = "completedOnboarding"
 }

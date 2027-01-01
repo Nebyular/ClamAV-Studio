@@ -14,12 +14,11 @@ ARCH="${ARCH:-arm64}"
 CONFIGURATION="${CONFIGURATION:-release}"
 DEFAULT_GITHUB_REPOSITORY="${DEFAULT_GITHUB_REPOSITORY:-nebyular/ClamAV-Studio}"
 GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}"
-APP_RELEASES_URL="${APP_RELEASES_URL:-}"
 APP_LATEST_RELEASE_API_URL="${APP_LATEST_RELEASE_API_URL:-}"
 BUILD_FLAGS=()
 
 # Release builds normally point at the official repository. Forks and test
-# builds can override GITHUB_REPOSITORY or the two explicit URL variables.
+# builds can override GITHUB_REPOSITORY or APP_LATEST_RELEASE_API_URL.
 derive_github_repository() {
   local remote_url
   remote_url="$(git -C "$ROOT_DIR" remote get-url origin 2>/dev/null || true)"
@@ -47,7 +46,6 @@ if [[ -z "$GITHUB_REPOSITORY" ]]; then
 fi
 
 if [[ -n "$GITHUB_REPOSITORY" ]]; then
-  APP_RELEASES_URL="${APP_RELEASES_URL:-https://github.com/$GITHUB_REPOSITORY/releases}"
   APP_LATEST_RELEASE_API_URL="${APP_LATEST_RELEASE_API_URL:-https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest}"
 fi
 
@@ -63,7 +61,6 @@ xml_escape() {
   printf '%s' "$value"
 }
 
-APP_RELEASES_URL_PLIST="$(xml_escape "$APP_RELEASES_URL")"
 APP_LATEST_RELEASE_API_URL_PLIST="$(xml_escape "$APP_LATEST_RELEASE_API_URL")"
 BUNDLE_IDENTIFIER_PLIST="$(xml_escape "$BUNDLE_IDENTIFIER")"
 MARKETING_VERSION_PLIST="$(xml_escape "$MARKETING_VERSION")"
@@ -173,8 +170,6 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <string>$BUILD_NUMBER_PLIST</string>
   <key>CSLatestReleaseAPIURL</key>
   <string>$APP_LATEST_RELEASE_API_URL_PLIST</string>
-  <key>CSReleaseURL</key>
-  <string>$APP_RELEASES_URL_PLIST</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>

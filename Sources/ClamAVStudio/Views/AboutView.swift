@@ -105,12 +105,36 @@ struct LicenseView: View {
     }
 }
 
+/// Shown while an update the user agreed to is being installed.
+struct UpdateProgressView: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(nsImage: AppMetadata.icon)
+                .resizable()
+                .frame(width: 52, height: 52)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Updating ClamAV Studio").font(.headline)
+                ProgressView().progressViewStyle(.linear)
+                Text(model.appUpdateStatus)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 /// Small windows opened only from a menu or a button.
 @MainActor
 final class AppWindows {
     enum ID: String {
         case about = "About ClamAV Studio"
         case license = "Apache License"
+        case update = "Software Update"
     }
 
     static let shared = AppWindows()
@@ -135,11 +159,16 @@ final class AppWindows {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func close(_ id: ID) {
+        windows[id]?.close()
+    }
+
     private func makeWindow(_ id: ID, model: AppModel) -> NSWindow {
         let content: AnyView
         switch id {
         case .about: content = AnyView(AboutView().environmentObject(model))
         case .license: content = AnyView(LicenseView())
+        case .update: content = AnyView(UpdateProgressView().environmentObject(model))
         }
         let host = NSHostingController(rootView: content)
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)

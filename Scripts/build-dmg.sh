@@ -45,7 +45,8 @@ if [[ -n "$DMG_SIGN_IDENTITY" ]]; then
   codesign --force --sign "$DMG_SIGN_IDENTITY" "$DMG_PATH"
 fi
 
-shasum -a 256 "$DMG_PATH" > "$DMG_PATH.sha256"
+# Only the file name, so the builder's folders don't end up in a published file.
+(cd "$(dirname "$DMG_PATH")" && shasum -a 256 "$(basename "$DMG_PATH")") > "$DMG_PATH.sha256"
 
 echo "Built $DMG_PATH"
 echo "Wrote $DMG_PATH.sha256"

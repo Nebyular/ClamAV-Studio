@@ -136,11 +136,6 @@ struct ClamAVStudioApp: App {
                     model.checkForAppUpdate()
                 }
                 .disabled(!model.canCheckForAppUpdates)
-
-                Button("See All Releases") {
-                    model.openAppUpdateReleasePage()
-                }
-                .disabled(model.appUpdateReleaseURLToOpen == nil)
             }
 
             CommandGroup(after: .sidebar) {

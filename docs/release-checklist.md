@@ -8,16 +8,15 @@
 
 ## Local Package
 
-- Set `BUNDLE_IDENTIFIER=io.github.nebyular.clamavstudio`, `MARKETING_VERSION=0.2.0`, and `BUILD_NUMBER=2`.
+- Set `BUNDLE_IDENTIFIER=io.github.nebyular.clamavstudio`, `MARKETING_VERSION=0.3.0`, and `BUILD_NUMBER=3`.
 - Confirm update metadata points at `nebyular/ClamAV-Studio`.
 - Run `bash Scripts/generate-app-icon.sh`.
 - Run `SWIFTPM_DISABLE_SANDBOX=1 bash Scripts/build-app.sh`.
-- Run `SIGN_IDENTITY=- bash Scripts/sign-app.sh`.
-- Run `bash Scripts/verify-release.sh`; Gatekeeper failure is expected for an ad-hoc build.
-- Run `DMG_PATH="$PWD/.build/dmg/ClamAV-Studio-v0.2.0-arm64.dmg" bash Scripts/build-dmg.sh`.
+- Sign and notarize the app (see below), then run `bash Scripts/verify-release.sh`.
+- Run `DMG_PATH="$PWD/.build/dmg/ClamAV-Studio-v0.3.0-arm64.dmg" bash Scripts/build-dmg.sh`.
 - Confirm the DMG contains the app, Applications shortcut, and first-launch note.
 - Record the DMG SHA-256 digest.
-- Confirm `docs/releases/v0.2.0.md` lists the exact release asset name, byte size, and SHA-256 digest.
+- Confirm `docs/releases/v0.3.0.md` lists the exact release asset name, byte size, and SHA-256 digest.
 
 ## Clean macOS VM
 
@@ -44,16 +43,16 @@
 - Confirm About shows the version, and that Read Apache License… opens the licence.
 - Confirm launch update checks only show an alert when a newer GitHub Release exists.
 - Confirm Settings can manually check GitHub Releases.
-- Test Download & Verify against a draft test release and confirm a bad digest or wrong size is rejected.
+- Install an update from a test feed and confirm the app reopens as the new version. Confirm a bad digest and an ad-hoc signed app are both refused.
 - Export a history report.
 - Install, pause, resume, and uninstall one LaunchAgent schedule; verify `launchctl` state each time.
 - Verify engine update preview shows the exact package-manager command before update.
 
-## Developer ID Future Work
+## Sign And Notarize
 
-No action is required until an Apple Developer ID is available.
-
-- Sign with `SIGN_IDENTITY="Developer ID Application: ..."`.
-- Submit with `KEYCHAIN_PROFILE=... bash Scripts/notarize-app.sh`.
+- Sign with `bash Scripts/sign-app.sh`, which uses the Developer ID in your keychain.
+- Notarize the app with `KEYCHAIN_PROFILE=... bash Scripts/notarize-app.sh`. Any notarytool profile for the same team works.
+- Build the DMG with `DMG_SIGN_IDENTITY` set, then notarize and staple it with `DMG_PATH=... bash Scripts/notarize-app.sh`.
 - Confirm `xcrun stapler validate ".build/app/ClamAV Studio.app"`.
-- Confirm `spctl --assess --type execute` passes on the clean VM.
+- Confirm `spctl --assess --type execute` says "Notarized Developer ID".
+- Confirm the downloaded DMG opens on the clean VM without a warning.
