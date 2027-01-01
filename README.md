@@ -31,6 +31,7 @@ Current DMGs are ad-hoc signed because the project does not yet have an Apple De
 - Checks daemon readiness before daemon scans, explains active daemon limits, and can generate a Homebrew-friendly `clamd.conf`.
 - Shows live scan progress, cancellation, summaries, findings, coverage alerts, errors, and bounded command output.
 - Distinguishes no threats, threats found, incomplete scans, and failed scans.
+- Lets you choose the largest file to scan (400 MB, 1 GB or 2 GB), and whether to be warned about files over it.
 - Sends native macOS notifications for scan start, completion, malware, failures, definition activity, and engine updates.
 - Provides explicit checksum-verified quarantine, Restore As, and confirmed permanent deletion.
 - Saves each scan report independently, migrates or clears history on request, and exports readable reports.
@@ -47,7 +48,7 @@ ClamAV Studio is intentionally conservative:
 - It does not bundle ClamAV.
 - It does not silently install ClamAV.
 - It does not automatically quarantine or delete files.
-- It never presents skipped or errored coverage as a clean scan.
+- A scan with read errors is never shown as clean. Files that vanished, that macOS won't let it read, or that are over the size limit don't change the result by themselves, but they are counted and listed in its details. If nothing could be checked, or a file you chose was too large, the scan is shown as incomplete.
 - It previews package-manager engine updates before running them.
 - It hides research-focused YARA scanning unless advanced options are enabled.
 - It stores security-scoped bookmarks only for user-approved paths needed by scans and schedules.
