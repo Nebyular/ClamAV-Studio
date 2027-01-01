@@ -134,6 +134,20 @@ struct HomeView: View {
                 }
             }
 
+            // Advanced has Startup Items in the sidebar.
+            if !isAdvanced {
+                Divider()
+                ProtectionRow(
+                    systemImage: "power",
+                    isOn: false,
+                    title: "Startup items",
+                    detail: "See what opens by itself on this Mac."
+                ) {
+                    Button("Show") { model.selection = .startup }
+                        .accessibilityLabel("Show startup items")
+                }
+            }
+
             if model.fullDiskAccessState == .notGranted {
                 Divider()
                 ProtectionRow(
@@ -280,6 +294,10 @@ private struct StatusCard: View {
                     .disabled(!model.definitionReadiness.canUpdateDefinitions || model.workState.isBusy)
             case .showHistory:
                 Button("See Details") { model.selection = .history }
+            case .continueFullScan:
+                Button("Continue") { model.continueFullScan() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canStartQuickScan)
             case .none:
                 EmptyView()
             }

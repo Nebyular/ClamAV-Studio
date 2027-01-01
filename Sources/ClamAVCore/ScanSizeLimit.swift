@@ -10,6 +10,9 @@ public enum ScanSizeLimit: String, CaseIterable, Codable, Identifiable, Sendable
 
     public var id: String { rawValue }
 
+    /// How many archives inside archives are opened.
+    static let archiveDepth = 24
+
     public var displayName: String {
         switch self {
         case .standard: return "400 MB (standard)"

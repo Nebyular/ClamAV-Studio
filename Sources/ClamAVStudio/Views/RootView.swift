@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.openWindow) private var openWindow
     @State private var isDropTargeted = false
-    @State private var didStart = false
 
     private var isSimple: Bool { model.interfaceMode == .simple }
 
@@ -24,13 +24,8 @@ struct RootView: View {
         }
         .installsSettingsOpener()
         .onAppear {
-            // The window can reopen; start-up work runs once.
-            guard !didStart else { return }
-            didStart = true
-            model.configureNotifications()
-            model.refreshInstallation()
-            model.reloadReports()
-            model.checkForAppUpdatesOnLaunch()
+            let openWindow = openWindow
+            AppWindows.shared.openMain = { openWindow(id: "main") }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // A detected file may have been deleted in Finder meanwhile.
@@ -135,6 +130,8 @@ struct RootView: View {
             QuarantineView()
         case .automation:
             AutomationView()
+        case .startup:
+            StartupItemsView()
         }
     }
 }

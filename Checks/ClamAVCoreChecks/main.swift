@@ -97,7 +97,6 @@ private func checkFindingParsingWithColons() {
 
 private func checkArgumentBuilder() {
     let options = ScanOptions(
-        profile: .balanced,
         recursive: true,
         databasePath: URL(fileURLWithPath: "/opt/homebrew/var/lib/clamav")
     )
@@ -114,40 +113,11 @@ private func checkArgumentBuilder() {
 }
 
 private func checkStreamingArgumentBuilder() {
-    let options = ScanOptions(profile: .deep, recursive: true, streamCleanFiles: true)
-    let arguments = options.arguments(target: URL(fileURLWithPath: "/tmp/sample"), backend: .clamscan)
+    let options = ScanOptions(recursive: true, streamCleanFiles: true)
+    let arguments = options.clamscanArguments(target: URL(fileURLWithPath: "/tmp/sample"))
 
     expect(arguments.contains("--verbose"), "streaming scans should request verbose output")
     expect(!arguments.contains("--infected"), "streaming scans should not suppress clean file lines")
-}
-
-private func checkDaemonScanArguments() {
-    let options = ScanOptions(
-        profile: .multiscan,
-        recursive: true,
-        clamdConfigPath: URL(fileURLWithPath: "/opt/homebrew/etc/clamav/clamd.conf")
-    )
-    let arguments = options.arguments(target: URL(fileURLWithPath: "/tmp/sample"), backend: .clamdscan)
-
-    expect(arguments.contains("--stdout"), "clamdscan stdout")
-    expect(arguments.contains("--fdpass"), "clamdscan fdpass")
-    expect(arguments.contains("--config-file=/opt/homebrew/etc/clamav/clamd.conf"), "clamdscan config")
-    expect(arguments.contains("--infected"), "clamdscan infected-only default")
-    expect(arguments.contains("--multiscan"), "clamdscan multiscan")
-    expect(!arguments.contains(where: { $0.hasPrefix("--max-filesize") }), "clamdscan file limit comes from clamd.conf")
-    expect(!arguments.contains(where: { $0.hasPrefix("--max-scansize") }), "clamdscan scan limit comes from clamd.conf")
-    expect(!arguments.contains(where: { $0.hasPrefix("--max-recursion") }), "clamdscan recursion limit comes from clamd.conf")
-    expect(arguments.last == "/tmp/sample", "clamdscan target is final argument")
-
-    let streamingOptions = ScanOptions(
-        profile: .balanced,
-        recursive: true,
-        clamdConfigPath: URL(fileURLWithPath: "/opt/homebrew/etc/clamav/clamd.conf"),
-        streamCleanFiles: true
-    )
-    let streamingArguments = streamingOptions.arguments(target: URL(fileURLWithPath: "/tmp/sample"), backend: .clamdscan)
-    expect(streamingArguments.contains("--verbose"), "clamdscan streaming scans should request verbose output")
-    expect(!streamingArguments.contains("--infected"), "clamdscan streaming scans should not suppress clean file lines")
 }
 
 private func checkScannedFileParsing() {
@@ -221,7 +191,6 @@ private func report(
 ) -> ScanReport {
     ScanReport(
         target: URL(fileURLWithPath: "/tmp/sample"),
-        profile: .balanced,
         backend: backend,
         startedAt: endedAt.addingTimeInterval(-1),
         endedAt: endedAt,
@@ -400,127 +369,6 @@ private func checkGeneratedFreshclamUpdateArguments() async throws {
     expect(generatedConfig.contains("DatabaseMirror database.clamav.net"), "generated config mirror")
 
     try? FileManager.default.removeItem(at: root)
-}
-
-private func checkDaemonReadiness() async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("clamav-daemon-checks-\(UUID().uuidString)", isDirectory: true)
-    let bin = root.appendingPathComponent("bin", isDirectory: true)
-    let etc = root
-        .appendingPathComponent("etc", isDirectory: true)
-        .appendingPathComponent("clamav", isDirectory: true)
-
-    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: etc, withIntermediateDirectories: true)
-
-    let clamdscan = bin.appendingPathComponent("clamdscan")
-    try "#!/bin/sh\nexit 0\n".write(to: clamdscan, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clamdscan.path)
-
-    let sampleConfig = etc.appendingPathComponent("clamd.conf.sample")
-    try "Example\nLocalSocket /tmp/clamd.sock\n".write(to: sampleConfig, atomically: true, encoding: .utf8)
-
-    let runner = RecordingRunner()
-    let service = ClamAVService(runner: runner)
-    var readiness = await service.daemonReadiness(
-        daemonScanner: clamdscan,
-        daemon: nil,
-        configOverride: nil
-    )
-    expect(readiness.configurationState == .sampleOnly, "sample-only daemon config")
-    expect(readiness.canScan == false, "sample-only daemon cannot scan")
-
-    let config = etc.appendingPathComponent("clamd.conf")
-    try """
-    LocalSocket /tmp/clamd.sock
-    MaxFileSize 125M
-    MaxScanSize 600M
-    MaxRecursion 18
-    AlertExceedsMax yes
-
-    """.write(to: config, atomically: true, encoding: .utf8)
-
-    readiness = await service.daemonReadiness(
-        daemonScanner: clamdscan,
-        daemon: nil,
-        configOverride: nil
-    )
-    expect(readiness.configurationState == .ready, "daemon config ready")
-    expect(readiness.canScan, "daemon readiness scan succeeds")
-    expect(runner.arguments.contains("--stdout"), "daemon probe stdout")
-    expect(runner.arguments.contains("--fdpass"), "daemon probe fdpass")
-    expect(runner.arguments.contains("--config-file=\(config.path)"), "daemon probe config")
-    expect(readiness.scanLimits?.maxFileSize == "125M", "daemon file-size limit")
-    expect(readiness.scanLimits?.maxScanSize == "600M", "daemon scan-size limit")
-    expect(readiness.scanLimits?.maxRecursion == "18", "daemon recursion limit")
-    expect(readiness.scanLimits?.alertsWhenLimitsAreExceeded == true, "daemon limit alerts")
-
-    try? FileManager.default.removeItem(at: root)
-}
-
-private func checkGeneratedDaemonConfiguration() throws {
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("clamav-daemon-config-\(UUID().uuidString)", isDirectory: true)
-    let bin = root.appendingPathComponent("bin", isDirectory: true)
-    let etc = root
-        .appendingPathComponent("etc", isDirectory: true)
-        .appendingPathComponent("clamav", isDirectory: true)
-    let certs = etc.appendingPathComponent("certs", isDirectory: true)
-    let database = root
-        .appendingPathComponent("var", isDirectory: true)
-        .appendingPathComponent("lib", isDirectory: true)
-        .appendingPathComponent("clamav", isDirectory: true)
-
-    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: etc, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: certs, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
-
-    let clamdscan = bin.appendingPathComponent("clamdscan")
-    try "#!/bin/sh\nexit 0\n".write(to: clamdscan, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clamdscan.path)
-
-    try "Example\n".write(
-        to: etc.appendingPathComponent("clamd.conf.sample"),
-        atomically: true,
-        encoding: .utf8
-    )
-
-    let service = ClamAVService()
-    let report = try service.configureDaemon(
-        daemonScanner: clamdscan,
-        daemon: nil,
-        database: database,
-        configOverride: nil
-    )
-
-    expect(report.wroteConfiguration, "daemon config was generated")
-    expect(report.configurationPath == etc.appendingPathComponent("clamd.conf"), "daemon config path")
-    expect(report.databaseDirectory == database, "daemon database path")
-    expect(report.socketPath.lastPathComponent == "clamav-studio-clamd.sock", "daemon socket path")
-
-    let contents = try String(contentsOf: report.configurationPath, encoding: .utf8)
-    expect(!contents.contains("\nExample\n"), "generated daemon config removes Example")
-    expect(contents.contains("DatabaseDirectory \(database.path)"), "generated daemon config database")
-    expect(contents.contains("CVDCertsDirectory \(certs.path)"), "generated daemon config certs")
-    expect(contents.contains("LocalSocket \(report.socketPath.path)"), "generated daemon config socket")
-    expect(contents.contains("AlertExceedsMax yes"), "generated daemon config reports skipped oversized content")
-
-    try? FileManager.default.removeItem(at: root)
-}
-
-private func checkRestartDaemonService() async throws {
-    let packageManager = PackageManagerInstallation(
-        kind: .homebrew,
-        executable: URL(fileURLWithPath: "/opt/homebrew/bin/brew")
-    )
-    let runner = RecordingRunner()
-    let service = ClamAVService(runner: runner)
-
-    _ = try await service.restartDaemonService(packageManager: packageManager) { _ in }
-
-    expect(runner.executable == packageManager.executable, "daemon service executable")
-    expect(runner.arguments == ["services", "restart", "clamav"], "daemon service arguments")
 }
 
 private func checkYaraResolutionAndValidation() async throws {
@@ -720,7 +568,7 @@ private func checkCommandCancellation() async throws {
 private func checkExitTwoWithSummaryIsIncomplete() {
     let summary = ScanSummary(scannedFiles: 178, infectedFiles: 0, totalErrors: 2)
     let incomplete = ScanReport(
-        target: URL(fileURLWithPath: "/Users/test"), profile: .balanced, backend: .clamscan,
+        target: URL(fileURLWithPath: "/Users/test"), backend: .clamscan,
         startedAt: Date(), endedAt: Date(), terminationStatus: 2, findings: [],
         summary: summary, transcript: "/tmp/x.bnnsir: Virus(es) detected ERROR\nTotal errors: 2"
     )
@@ -729,7 +577,7 @@ private func checkExitTwoWithSummaryIsIncomplete() {
     expect(incomplete.resultSummaryText.contains("178 files checked"), "summary text counts checked files")
 
     let failed = ScanReport(
-        target: URL(fileURLWithPath: "/Users/test"), profile: .balanced, backend: .clamscan,
+        target: URL(fileURLWithPath: "/Users/test"), backend: .clamscan,
         startedAt: Date(), endedAt: Date(), terminationStatus: 2, findings: [],
         summary: ScanSummary(), transcript: "ERROR: Can't open file /nope"
     )
@@ -747,14 +595,14 @@ private func checkExitTwoWithSummaryIsIncomplete() {
     expect(cancelled.outcome == .cancelled, "a stopped scan reports cancelled")
 
     let engineFailure = ScanReport(
-        target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+        target: URL(fileURLWithPath: "/x"), backend: .engine,
         startedAt: Date(), endedAt: Date(), terminationStatus: 2, findings: [],
         summary: ScanSummary(), transcript: "engine gone"
     )
     expect(engineFailure.outcome == .failed, "engine transport failure is a failed scan")
 
     let unreadable = ScanReport(
-        target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+        target: URL(fileURLWithPath: "/x"), backend: .engine,
         startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
         summary: ScanSummary(scannedFiles: 3, infectedFiles: 0, totalErrors: 0), transcript: "",
         coverage: ScanCoverage(unreadableCount: 1, unreadable: [UnreadableItem(path: "/x/bad", reason: .other)])
@@ -767,7 +615,7 @@ private func checkExitTwoWithSummaryIsIncomplete() {
             coverage.recordUnreadable(UnreadableItem(path: "/x/\(index)", reason: reason))
         }
         return ScanReport(
-            target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+            target: URL(fileURLWithPath: "/x"), backend: .engine,
             startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
             summary: ScanSummary(scannedFiles: scanned, infectedFiles: 0, totalErrors: errors ?? coverage.unreadableCount),
             transcript: "", coverage: coverage
@@ -782,7 +630,7 @@ private func checkExitTwoWithSummaryIsIncomplete() {
 
     func large(_ names: [String], scanned: Int? = 5, target: String = "/x", warn: Bool? = nil, signature: String = "Heuristics.Limits.Exceeded.MaxFileSize") -> ScanReport {
         var report = ScanReport(
-            target: URL(fileURLWithPath: target), profile: .deep, backend: .engine,
+            target: URL(fileURLWithPath: target), backend: .engine,
             startedAt: Date(), endedAt: Date(), terminationStatus: 0,
             findings: names.map { ThreatFinding(filePath: $0, signature: signature, rawLine: $0) },
             summary: ScanSummary(scannedFiles: scanned, infectedFiles: 0, totalErrors: 0), transcript: ""
@@ -802,7 +650,7 @@ private func checkExitTwoWithSummaryIsIncomplete() {
     expect(pair.outcome == .incomplete, "one large download among several is reported")
 
     let saved = ScanReport(
-        target: URL(fileURLWithPath: "/x"), profile: .deep, backend: .engine,
+        target: URL(fileURLWithPath: "/x"), backend: .engine,
         startedAt: Date(), endedAt: Date(), terminationStatus: 0, findings: [],
         summary: ScanSummary(scannedFiles: 3, infectedFiles: 0, totalErrors: 1), transcript: "",
         coverage: ScanCoverage(unreadableCount: 1, unreadable: [UnreadableItem(path: "/x/locked", reason: .permission)])
@@ -845,7 +693,7 @@ private func checkScannerReadErrors() async throws {
     try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: denied)
     defer { try? fm.removeItem(at: root) }
 
-    func run(_ output: [String], exit status: Int, yara: Bool = false, backend: ScanBackend = .clamdscan, target: URL? = nil) async throws -> ScanReport {
+    func run(_ output: [String], exit status: Int, yara: Bool = false, target: URL? = nil) async throws -> ScanReport {
         let script = root.appendingPathComponent("tool.sh")
         let body = "#!/bin/sh\ncat <<'EOT'\n" + output.joined(separator: "\n") + "\nEOT\nexit \(status)\n"
         try body.write(to: script, atomically: true, encoding: .utf8)
@@ -854,28 +702,25 @@ private func checkScannerReadErrors() async throws {
         if yara {
             return try await service.scanYara(target: target ?? root, options: YaraScanOptions(ruleFiles: [script], recursive: true), executable: script) { _ in }
         }
-        return try await service.scan(target: target ?? root, options: ScanOptions(), scanner: script, backend: backend)
+        return await ScanRunner().run(
+            scope: ScanScope(targets: [ScanTargetSpec(target ?? root)], exclusions: [ExclusionRule("tool.sh")]),
+            engine: .clamscan(executable: script, databasePath: nil), preset: .custom, recorder: ScanProgressRecorder()
+        )
     }
-    func summary(_ errors: Int) -> [String] {
-        ["----------- SCAN SUMMARY -----------", "Infected files: 0", "Total errors: \(errors)"]
+    func summary(_ errors: Int, scanned: Int = 1) -> [String] {
+        ["----------- SCAN SUMMARY -----------", "Scanned files: \(scanned)", "Infected files: 0", "Total errors: \(errors)"]
     }
 
-    var report = try await run(["\(denied): Access denied. ERROR", "\(gone): File path check failure: No such file or directory. ERROR"] + summary(2), exit: 2)
-    expect(report.outcome == .noThreatsFound, "clamdscan: denied and vanished files pass (\(report.outcome), \(String(describing: report.coverage)))")
-    report = try await run(["\(denied): Failed to open file"] + summary(1), exit: 2)
-    expect(report.outcome == .noThreatsFound, "clamdscan with fdpass: a denied file passes")
-    report = try await run(["ERROR: Can't access file \(gone)"] + summary(1), exit: 2, target: URL(fileURLWithPath: gone))
-    expect(report.outcome == .noThreatsFound, "clamdscan: a vanished target passes")
-    report = try await run(["\(denied): Failed to open file"] + summary(1), exit: 2, target: URL(fileURLWithPath: denied))
-    expect(report.outcome == .incomplete, "clamdscan: a denied target isn't an all-clear")
-    report = try await run(["\(good): Access denied. ERROR"] + summary(1), exit: 2)
-    expect(report.outcome == .incomplete, "a daemon that can't read what the app can is still a problem")
-    report = try await run(["\(denied): Access denied. ERROR"] + summary(2), exit: 2)
+    var report = try await run(["\(denied): Access denied"] + summary(1, scanned: 0), exit: 2, target: URL(fileURLWithPath: denied))
+    expect(report.outcome == .incomplete, "a denied target isn't an all-clear")
+    report = try await run(["\(good): Access denied"] + summary(1), exit: 2)
+    expect(report.outcome == .incomplete, "a tool that can't read what the app can is still a problem")
+    report = try await run(["\(denied): Access denied"] + summary(2), exit: 2)
     expect(report.outcome == .incomplete, "an error the tool counts but doesn't name still counts")
-    report = try await run(["ERROR: Could not connect to clamd"], exit: 2)
+    report = try await run(["ERROR: Can't get file status"], exit: 2)
     expect(report.outcome == .failed, "a scan that never ran is still failed")
 
-    report = try await run(["\(denied): Access denied", "\(gone): No such file or directory", "WARNING: \(gone): Can't access file", "Scanned files: 1"] + summary(1), exit: 2, backend: .clamscan)
+    report = try await run(["\(denied): Access denied", "\(gone): No such file or directory", "WARNING: \(gone): Can't access file"] + summary(1), exit: 2)
     expect(report.outcome == .noThreatsFound && report.coverage?.goneCount == 1 && report.coverage?.deniedCount == 1, "clamscan: denied and vanished files pass")
 
     report = try await run(["error scanning \(gone): could not open file"], exit: 1, yara: true, target: URL(fileURLWithPath: gone))
@@ -898,7 +743,6 @@ private func checkThreatReview() {
         )
         return ScanReport(
             target: URL(fileURLWithPath: path),
-            profile: .balanced,
             startedAt: Date(),
             endedAt: Date(),
             terminationStatus: threat ? 1 : 0,
@@ -957,7 +801,7 @@ func checkExclusionsAndTargets() {
     ])
     expect(scope.normalizedTargets.map(\.url.path) == ["/Users/test", "/Applications"], "nested targets are scanned once")
 
-    let options = ScanOptions(profile: .balanced, fileListPath: URL(fileURLWithPath: "/tmp/list.txt"))
+    let options = ScanOptions(fileListPath: URL(fileURLWithPath: "/tmp/list.txt"))
     let arguments = options.clamscanArguments(target: URL(fileURLWithPath: "/ignored"))
     expect(arguments.contains("--file-list=/tmp/list.txt"), "file list argument")
     expect(!arguments.contains("/ignored") && !arguments.contains(where: { $0.hasPrefix("--recursive") }), "file list replaces target and recursion")
@@ -1011,13 +855,14 @@ private func checkManagedConfiguration() {
     var bigger = configuration
     bigger.sizeLimit = .maximum
     expect(bigger.renderedConfiguration().contains("MaxFileSize 2047M") && bigger.renderedConfiguration().contains("MaxScanTime 600000"), "maximum size limit")
-    func clamscan(_ profile: ScanProfile, _ limit: ScanSizeLimit?) -> [String] {
-        ScanOptions(profile: profile, sizeLimit: limit).clamscanArguments(target: URL(fileURLWithPath: "/x"))
+    func clamscan(_ limit: ScanSizeLimit, unwanted: Bool = false) -> [String] {
+        ScanOptions(sizeLimit: limit, detectsUnwantedApps: unwanted).clamscanArguments(target: URL(fileURLWithPath: "/x"))
     }
-    expect(clamscan(.balanced, nil).contains("--max-filesize=100M"), "profile limit without a setting")
-    expect(clamscan(.balanced, .standard).contains("--max-filesize=400M"), "the setting raises a profile's limit")
-    expect(clamscan(.archives, .standard).contains("--max-filesize=1024M") && clamscan(.archives, .standard).contains("--max-scantime=300000"), "the setting never lowers a profile's limit")
-    expect(clamscan(.deep, .maximum).contains("--max-filesize=2047M") && clamscan(.deep, .maximum).contains("--max-scantime=600000"), "bigger files get more time")
+    expect(clamscan(.standard).contains("--max-filesize=400M") && clamscan(.standard).contains("--scan-archive=yes"), "clamscan uses the size limit and opens archives")
+    expect(clamscan(.maximum).contains("--max-filesize=2047M") && clamscan(.maximum).contains("--max-scantime=600000"), "bigger files get more time")
+    expect(text.contains("DetectPUA no") && clamscan(.standard).contains("--detect-pua=no"), "unwanted apps are left alone by default")
+    bigger.detectsUnwantedApps = true
+    expect(bigger.renderedConfiguration().contains("DetectPUA yes") && clamscan(.standard, unwanted: true).contains("--detect-pua=yes"), "unwanted apps are reported when asked for")
     expect(text.contains("MaxThreads 8") && text.contains("Foreground yes"), "threads and foreground")
     let long = ManagedClamdConfiguration(
         directory: URL(fileURLWithPath: "/Users/" + String(repeating: "x", count: 90) + "/Engine"),
@@ -1058,7 +903,7 @@ private func checkSizeLimits() async throws {
         await engine.stop()
         let slow = await ScanRunner().run(
             scope: scope,
-            engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: database, sizeLimit: limit),
+            engine: .clamscan(executable: clamscan, databasePath: database, sizeLimit: limit),
             preset: .custom, recorder: ScanProgressRecorder()
         )
         expect(slow.outcome == expected, "clamscan with \(limit): \(slow.outcome)")
@@ -1152,7 +997,7 @@ private func checkEngineIntegration() async throws {
 
     let fallback = await ScanRunner().run(
         scope: scope,
-        engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: nil),
+        engine: .clamscan(executable: clamscan, databasePath: nil),
         preset: .custom,
         recorder: ScanProgressRecorder()
     )
@@ -1166,7 +1011,7 @@ private func checkEngineIntegration() async throws {
     try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: root.appendingPathComponent("locked.txt").path)
     let clean = await ScanRunner().run(
         scope: scope,
-        engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: nil),
+        engine: .clamscan(executable: clamscan, databasePath: nil),
         preset: .custom,
         recorder: ScanProgressRecorder()
     )
@@ -1174,11 +1019,158 @@ private func checkEngineIntegration() async throws {
     expect(clean.outcome == .noThreatsFound && clean.coverage?.deniedCount == 2, "clamscan passes with denied files")
 }
 
+private func checkOldReports() throws {
+    let report = ScanReport(
+        target: URL(fileURLWithPath: "/x"), backend: .clamscan, startedAt: Date(), endedAt: Date(),
+        terminationStatus: 0, findings: [], summary: ScanSummary(scannedFiles: 1), transcript: ""
+    )
+    let json = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        .replacingOccurrences(of: "\"clamscan\"", with: "\"clamdscan\"")
+        .replacingOccurrences(of: "{\"", with: "{\"profile\":\"multiscan\",\"", options: .anchored)
+    expect(json.contains("clamdscan") && json.contains("multiscan"), "the sample looks like a 0.2 report")
+    let old = try JSONDecoder().decode(ScanReport.self, from: Data(json.utf8))
+    expect(old.backend == .clamscan, "daemon mode reports from 0.2 still open")
+}
+
+private func checkAllowedFiles() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("allowed-\(UUID().uuidString)")
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appendingPathComponent("tool"), other = root.appendingPathComponent("other")
+    try Data("tool".utf8).write(to: file)
+    try Data("other".utf8).write(to: other)
+    func report(_ files: [URL]) -> ScanReport {
+        ScanReport(
+            target: root, backend: .engine, startedAt: Date(), endedAt: Date(), terminationStatus: 1,
+            findings: files.map { ThreatFinding(filePath: $0.path, signature: "Win.Tool.X-1", rawLine: "", kind: .malware) },
+            summary: ScanSummary(scannedFiles: 5, infectedFiles: files.count), transcript: ""
+        )
+    }
+    let store = root.appendingPathComponent("list.json")
+    let hash = try FileDigest.sha256(of: file)
+    try AllowedFiles.save([AllowedFile(sha256: hash, path: file.path, signature: "Win.Tool.X-1")], to: store)
+    let allowed = AllowedFiles(contentsOf: store)
+    let passed = allowed.apply(to: report([file]))
+    expect(passed.outcome == .noThreatsFound && passed.summary.infectedFiles == 0, "an always-ignored file isn't a threat (\(passed.outcome))")
+    expect(passed.resultSummaryText.contains("always ignore"), "the ignored file is still mentioned")
+    let mixed = allowed.apply(to: report([file, other]))
+    expect(mixed.outcome == .threatsFound && mixed.malwareFindings.map(\.filePath) == [other.path], "other threats still count")
+    expect(ThreatReview.unresolved(reports: [passed, report([file])], quarantinedPaths: [], fileExists: { _ in true }).isEmpty, "an earlier detection of it is settled")
+
+    let recorder = ScanProgressRecorder(allowed: allowed)
+    for finding in report([file, other]).findings { recorder.found(finding) }
+    expect(recorder.snapshot.findings.map(\.filePath) == [other.path], "the live view never shows an ignored file")
+
+    try Data("changed".utf8).write(to: file)
+    expect(allowed.apply(to: report([file])).outcome == .threatsFound, "a changed file is reported again")
+    try Data("broken".utf8).write(to: store)
+    expect(AllowedFiles(contentsOf: store).isEmpty, "a damaged list ignores nothing")
+}
+
+private func checkDefinitionStamp() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("stamp-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let stamp = DefinitionCheckStamp(directory: root)
+    expect(stamp.isDue(), "never checked is due")
+    stamp.record()
+    expect(!stamp.isDue(), "just checked isn't due")
+    expect(stamp.isDue(now: Date().addingTimeInterval(25 * 3600)), "due again the next day")
+    expect(stamp.isDue(now: Date().addingTimeInterval(-3600)), "a clock set back doesn't block updates")
+}
+
+private func checkThreatExplanations() {
+    func title(_ signature: String) -> String { ThreatExplanation(signature: signature).title }
+    expect(title("Win.Ransomware.WannaCry-123-0") == "Ransomware", "ransomware")
+    expect(title("Osx.Trojan.Generic-1") == "Trojan", "trojan")
+    expect(title("Win.Test.EICAR_HDB-1") == "Test file" && title("Eicar-Test-Signature") == "Test file", "EICAR")
+    expect(title("PUA.Osx.Adware.Genieo-1") == "Unwanted app: adware", "unwanted app")
+    expect(title("PUA.Win.Packer.Upx-1") == "Unwanted app: disguised program", "packer")
+    expect(title("Heuristics.Phishing.Email.SpoofedDomain") == "Phishing", "heuristic phishing")
+    expect(title("YARA:my_trojan_rule") == "Matches one of your YARA rules", "YARA")
+    expect(title("Win.Malware.Worm-1") == "Malware", "a family name isn't read as a kind")
+    expect(title("Something") == "Known threat", "unknown names")
+    expect(ThreatExplanation(signature: "Win.Trojan.X-1").platformNote?.contains("Windows") == true, "platform")
+    expect(ThreatExplanation.virusTotalURL(sha256: String(repeating: "aB", count: 32))?.absoluteString == "https://www.virustotal.com/gui/file/" + String(repeating: "ab", count: 32), "VirusTotal address has only the hash")
+    expect(ThreatExplanation.virusTotalURL(sha256: "../etc") == nil, "only a hash is accepted")
+}
+
+private func checkStartupItems() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("startup-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func item(_ plist: [String: Any], disabled: Set<String> = []) throws -> StartupItem? {
+        let url = root.appendingPathComponent("test.plist")
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
+        return StartupItems.item(at: url, location: .user, disabledLabels: disabled)
+    }
+    let apple = try item(["Label": "a", "ProgramArguments": ["/bin/ls", "-l"], "RunAtLoad": true])
+    expect(apple?.signer == .apple && apple?.opensAtLogin == true, "Apple's tools are recognised")
+    let missing = try item(["Label": "b", "Program": "/nope/gone"], disabled: ["b"])
+    expect(missing?.signer == .missing && missing?.isTurnedOff == true && missing?.opensAtLogin == false, "missing program, turned off")
+    let script = root.appendingPathComponent("run.sh")
+    try "#!/bin/sh\n".write(to: script, atomically: true, encoding: .utf8)
+    let shell = try item(["Label": "c", "ProgramArguments": ["/bin/sh", script.path]])
+    expect(shell?.signer == .script && shell?.programPath == script.path, "a script isn't credited to Apple")
+    let unsigned = try item(["Label": "d", "ProgramArguments": [script.path]])
+    expect(unsigned?.signer == .unsigned, "unsigned program")
+    expect(StartupItems.disabledLabels(in: "\t\"x.y\" => disabled\n\t\"z\" => enabled\n\t\"old\" => true") == ["x.y", "old"], "launchctl's disabled list")
+}
+
+/// Stops a scan's record part way, then carries on.
+private func checkResume() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("resume-\(UUID().uuidString)").resolvingSymlinksInPath()
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    for name in ["a", "b", "c"] { try Data(name.utf8).write(to: root.appendingPathComponent(name)) }
+    let saved = root.appendingPathComponent("point.resume")
+
+    // Stands in for clamscan: every file in the list is clean.
+    let tool = root.appendingPathComponent("tool.sh")
+    try """
+    #!/bin/sh
+    for a in "$@"; do case "$a" in --file-list=*) list="${a#--file-list=}";; esac; done
+    while read -r f; do echo "$f: OK"; done < "$list"
+    echo "----------- SCAN SUMMARY -----------"
+    echo "Scanned files: $(wc -l < "$list")"
+    echo "Infected files: 0"
+    """.write(to: tool, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+    let scope = ScanScope(targets: [ScanTargetSpec(root)], exclusions: [ExclusionRule("tool.sh"), ExclusionRule("*.resume")])
+    func scan(_ point: ScanResumePoint?) async -> ScanReport {
+        await ScanRunner().run(scope: scope, engine: .clamscan(executable: tool, databasePath: nil), preset: .full, recorder: ScanProgressRecorder(), resume: point)
+    }
+
+    let point = ScanResumePoint()
+    let first = await scan(point)
+    expect(first.outcome == .noThreatsFound && point.count == 3, "clean files are remembered (\(first.outcome), \(point.count))")
+    try point.save(to: saved)
+    try Data("changed".utf8).write(to: root.appendingPathComponent("b"))
+    try Data("new".utf8).write(to: root.appendingPathComponent("d"))
+    let loaded = ScanResumePoint.load(from: saved)
+    expect(loaded?.count == 3, "the resume point is saved and loaded")
+    let second = await scan(loaded)
+    expect(second.summary.scannedFiles == 2 && second.coverage?.alreadyCheckedCount == 2, "only changed and new files are scanned again (\(String(describing: second.summary.scannedFiles)))")
+    expect(second.outcome == .noThreatsFound && second.resultSummaryText.contains("2 files checked before"), "resumed result")
+    let third = await scan(loaded)
+    expect(third.outcome == .noThreatsFound, "nothing left to check is a finished scan (\(third.outcome))")
+    expect(ScanResumePoint.load(from: saved, now: Date().addingTimeInterval(8 * 86400)) == nil, "old resume points expire")
+    try Data("junk junk junk junk junk".utf8).write(to: saved)
+    expect(ScanResumePoint.load(from: saved) == nil, "a damaged resume point is ignored")
+}
+
+try checkOldReports()
+try checkAllowedFiles()
+try checkDefinitionStamp()
+checkThreatExplanations()
+try checkStartupItems()
+try await checkResume()
 checkCleanSummaryParsing()
 checkFindingParsingWithColons()
 checkArgumentBuilder()
 checkStreamingArgumentBuilder()
-checkDaemonScanArguments()
 checkScannedFileParsing()
 checkYaraParsing()
 checkYaraArguments()
@@ -1188,9 +1180,6 @@ checkEngineUpdatePlanCommands()
 try await checkInstallCommand()
 try checkDefinitionReadiness()
 try await checkGeneratedFreshclamUpdateArguments()
-try await checkDaemonReadiness()
-try checkGeneratedDaemonConfiguration()
-try await checkRestartDaemonService()
 try await checkYaraResolutionAndValidation()
 try await checkYaraExitOneIsFailure()
 try checkScanReportStore()

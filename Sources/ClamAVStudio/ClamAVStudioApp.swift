@@ -7,10 +7,28 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
     private var pendingURLs: [URL] = []
+    private var openedAtLogin = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
+
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let reason = event?.paramDescriptor(forKeyword: keyAEPropData)
+        openedAtLogin = event?.eventID == kAEOpenApplication
+            && (reason?.enumCodeValue == keyAELaunchedAsLogInItem || reason?.typeCodeValue == keyAELaunchedAsLogInItem)
+        MainActor.assumeIsolated { hideWindowIfOpenedAtLogin() }
+    }
+
+    /// Clicking the Dock icon, or opening the app again, brings the window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated { AppWindows.shared.showMain() }
+        return false
+    }
+
+    /// The app keeps working from the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -35,8 +53,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         deliver(urls, source: "Finder")
     }
 
+    /// The window can appear before or after launching finishes, so both call this.
+    @MainActor
+    private func hideWindowIfOpenedAtLogin() {
+        guard openedAtLogin, let model else { return }
+        openedAtLogin = false
+        // First-time setup still needs its window.
+        guard !model.showsFirstRunAssistant else { return }
+        DispatchQueue.main.async { AppWindows.closeMain() }
+    }
+
+    @MainActor
     func attach(_ model: AppModel) {
         self.model = model
+        hideWindowIfOpenedAtLogin()
         if !pendingURLs.isEmpty {
             let urls = pendingURLs
             pendingURLs = []
@@ -50,7 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pendingURLs.append(contentsOf: urls)
                 return
             }
-            NSApp.activate(ignoringOtherApps: true)
+            AppWindows.shared.showMain()
             model.scanItems(urls, source: source)
         }
     }
@@ -95,6 +125,12 @@ struct ClamAVStudioApp: App {
         .commands {
             SidebarCommands()
 
+            CommandGroup(replacing: .appInfo) {
+                Button("About ClamAV Studio") {
+                    AppWindows.shared.show(.about, model: model)
+                }
+            }
+
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     model.checkForAppUpdate()
@@ -125,11 +161,7 @@ struct ClamAVStudioApp: App {
             MenuBarContent()
                 .environmentObject(model)
         } label: {
-            MenuBarStatusIcon(
-                showsDefinitionAlert: model.menuBarNeedsDefinitionAttention,
-                isScanning: model.liveScan != nil,
-                accessibilityText: model.menuBarAccessibilityLabel
-            )
+            MenuBarStatusIcon(model: model)
         }
 
         Settings {
@@ -200,141 +232,5 @@ private struct ScanMenuCommands: View {
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
         .disabled(model.workState.isBusy)
-    }
-}
-
-private struct MenuBarStatusIcon: View {
-    let showsDefinitionAlert: Bool
-    let isScanning: Bool
-    let accessibilityText: String
-
-    private static let attentionImage: NSImage = {
-        let size = NSSize(width: 20, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            guard let shield = NSImage(
-                systemSymbolName: "shield.fill",
-                accessibilityDescription: nil
-            ) else {
-                return false
-            }
-
-            let symbolConfiguration = NSImage.SymbolConfiguration(
-                pointSize: 14,
-                weight: .medium
-            ).applying(
-                NSImage.SymbolConfiguration(hierarchicalColor: .labelColor)
-            )
-            let configuredShield = shield.withSymbolConfiguration(symbolConfiguration) ?? shield
-            configuredShield.draw(in: NSRect(x: 1, y: 1, width: 16, height: 16))
-
-            NSColor.systemRed.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 14, y: 11, width: 6, height: 6)).fill()
-            return true
-        }
-
-        // Menu bar template images are recolored as one unit. Preserve the
-        // original rendering so the freshness badge remains visibly red.
-        image.isTemplate = false
-        return image
-    }()
-
-    @ViewBuilder
-    var body: some View {
-        if isScanning {
-            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                .font(.system(size: 14, weight: .medium))
-                .frame(width: 20, height: 16)
-                .accessibilityLabel("ClamAV Studio is scanning")
-        } else if showsDefinitionAlert {
-            Image(nsImage: Self.attentionImage)
-                .renderingMode(.original)
-                .accessibilityLabel(accessibilityText)
-        } else {
-            Image(systemName: "shield.fill")
-                .font(.system(size: 14, weight: .medium))
-                .frame(width: 20, height: 16)
-                .accessibilityLabel(accessibilityText)
-        }
-    }
-}
-
-private struct MenuBarContent: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Open ClamAV Studio") {
-            openWindow(id: "main")
-            NSApp.activate(ignoringOtherApps: true)
-        }
-
-        Divider()
-
-        if let liveScan = model.liveScan {
-            Text("Scanning \(liveScan.title)")
-            Text(liveScan.fractionComplete.map { "\(Int($0 * 100))% · \(liveScan.progressText)" } ?? liveScan.progressText)
-            Button("Stop Scan") {
-                model.cancelScan()
-            }
-        } else {
-            Button("Quick Scan") { model.startQuickScan() }
-                .disabled(!model.canStartQuickScan)
-            Button("Scan Downloads") { model.scanDownloadsFolder() }
-                .disabled(!model.canStartQuickScan)
-            Button("Scan Folder…") {
-                NSApp.activate(ignoringOtherApps: true)
-                model.chooseAndScanItems()
-            }
-            .disabled(!model.canStartQuickScan)
-            Button("Full Scan") { model.startFullScan() }
-                .disabled(!model.canStartQuickScan)
-            if !model.pendingThreats.isEmpty {
-                Button("Review \(counted(model.pendingThreats.count, "Threat"))…") {
-                    model.selection = .overview
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-            }
-            if let report = model.latestReport {
-                Text("Last scan: \(report.outcome.displayName.lowercased()), \(report.endedAt.formatted(.relative(presentation: .named)))")
-            }
-        }
-
-        Divider()
-
-        Text(model.menuBarDefinitionLastUpdatedText)
-
-        Button("Update Definitions") {
-            model.updateDefinitions()
-        }
-        .disabled(!model.definitionReadiness.canUpdateDefinitions || model.workState.isBusy)
-
-        Divider()
-
-        Button("Check for Updates…") {
-            model.checkForAppUpdate()
-        }
-        .disabled(!model.canCheckForAppUpdates)
-
-        SettingsMenuButton()
-
-        Button("Quit ClamAV Studio") {
-            NSApp.terminate(nil)
-        }
-    }
-}
-
-/// SettingsLink is the only reliable way to open Settings on macOS 14+.
-private struct SettingsMenuButton: View {
-    var body: some View {
-        if #available(macOS 14.0, *) {
-            SettingsLink {
-                Text("Settings…")
-            }
-        } else {
-            Button("Settings…") {
-                SettingsOpener.open()
-            }
-        }
     }
 }

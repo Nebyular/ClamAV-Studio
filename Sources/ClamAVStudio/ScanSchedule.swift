@@ -20,7 +20,6 @@ enum ScheduleKind: String, Codable, CaseIterable, Identifiable {
 struct ScanSchedule: Codable, Identifiable, Equatable {
     var id: UUID
     var targetPath: String
-    var profile: ScanProfile
     var backend: ScanBackend
     var recursive: Bool
     var intervalMinutes: Int
@@ -38,7 +37,6 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
     init(
         id: UUID = UUID(),
         targetPath: String,
-        profile: ScanProfile,
         backend: ScanBackend,
         recursive: Bool,
         intervalMinutes: Int,
@@ -53,7 +51,6 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
     ) {
         self.id = id
         self.targetPath = targetPath
-        self.profile = profile
         self.backend = backend
         self.recursive = recursive
         self.intervalMinutes = intervalMinutes
@@ -68,7 +65,7 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, targetPath, profile, backend, recursive, intervalMinutes, isEnabled, createdAt, lastRunAt
+        case id, targetPath, backend, recursive, intervalMinutes, isEnabled, createdAt, lastRunAt
         case kind, hour, minute, weekday, preset, timing
     }
 
@@ -83,8 +80,8 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         targetPath = try container.decode(String.self, forKey: .targetPath)
-        profile = (try? container.decode(ScanProfile.self, forKey: .profile)) ?? .balanced
-        backend = (try? container.decode(ScanBackend.self, forKey: .backend)) ?? .engine
+        // Anything unknown, including 0.2's ClamAV Daemon, becomes the Fast Engine.
+        backend = (try? container.decode(String.self, forKey: .backend)).flatMap(ScanBackend.init(rawValue:)) ?? .engine
         recursive = (try? container.decode(Bool.self, forKey: .recursive)) ?? true
         intervalMinutes = (try? container.decode(Int.self, forKey: .intervalMinutes)) ?? 1440
         isEnabled = (try? container.decode(Bool.self, forKey: .isEnabled)) ?? true
@@ -117,7 +114,6 @@ struct ScanSchedule: Codable, Identifiable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(targetPath, forKey: .targetPath)
-        try container.encode(profile, forKey: .profile)
         try container.encode(backend, forKey: .backend)
         try container.encode(recursive, forKey: .recursive)
         try container.encode(intervalMinutes, forKey: .intervalMinutes)

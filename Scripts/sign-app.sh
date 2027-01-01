@@ -3,7 +3,16 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_PATH="${APP_PATH:-$ROOT_DIR/.build/app/ClamAV Studio.app}"
-SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+# Uses a Developer ID from the keychain when there is one, so macOS keeps the
+# app's permissions between builds. SIGN_IDENTITY=- forces an ad-hoc signature.
+if [[ -z "${SIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Developer ID Application/ { print $2; exit }')"
+fi
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  echo "No Developer ID Application certificate found, so signing ad hoc." >&2
+  echo "Other Macs will refuse to open this build." >&2
+  SIGN_IDENTITY="-"
+fi
 ENTITLEMENTS="${ENTITLEMENTS:-$ROOT_DIR/Packaging/ClamAVStudio.entitlements}"
 
 if [[ ! -d "$APP_PATH" ]]; then

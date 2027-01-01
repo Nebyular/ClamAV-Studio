@@ -135,13 +135,14 @@ struct CoverageAlertsList: View {
             return "Encrypted, so it couldn't be fully checked"
         case .scanLimit:
             return "Too large to check fully"
-        case .malware:
+        case .malware, .allowed:
             return "Threat"
         }
     }
 }
 
 private struct FindingRow: View {
+    @EnvironmentObject private var model: AppModel
     var finding: ThreatFinding
     var isQuarantined: Bool
     var quarantineAction: ((ThreatFinding) -> Void)?
@@ -155,9 +156,19 @@ private struct FindingRow: View {
                 .frame(width: 22)
 
             VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(ThreatExplanation(signature: finding.signature).title)
+                        .font(.headline)
+                        .lineLimit(1)
+                    // A quarantined file can be looked up on the Quarantine page.
+                    ThreatInfoButton(signature: finding.signature, lookUp: isQuarantined ? nil : {
+                        model.lookUpOnVirusTotal(finding)
+                    })
+                }
                 Text(finding.signature)
-                    .font(.headline)
-                    .lineLimit(1)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
                 Text(finding.filePath)
                     .font(.subheadline.monospaced())
                     .foregroundStyle(.secondary)
@@ -198,7 +209,7 @@ private struct FindingRow: View {
                             Text("Ignore…")
                         }
                         .controlSize(.small)
-                        .help("Leave the file where it is. Later scans can still find it.")
+                        .help("Leave the file where it is, once or always")
                     }
 
                     if let quarantineAction {

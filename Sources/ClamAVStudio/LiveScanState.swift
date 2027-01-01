@@ -3,7 +3,6 @@ import Foundation
 
 struct LiveScanState: Equatable {
     var target: URL
-    var profile: ScanProfile
     var backend: ScanBackend
     var startedAt: Date
     var currentFile: String?
@@ -19,9 +18,8 @@ struct LiveScanState: Equatable {
     var progress = ScanProgressSnapshot()
     var priority: EnginePriority = .interactive
 
-    init(target: URL, profile: ScanProfile, backend: ScanBackend, startedAt: Date = Date()) {
+    init(target: URL, backend: ScanBackend, startedAt: Date = Date()) {
         self.target = target
-        self.profile = profile
         self.backend = backend
         self.startedAt = startedAt
         currentFile = nil

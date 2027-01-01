@@ -21,15 +21,17 @@ struct AutomationView: View {
                         Divider()
                         AutomationToggleRow(
                             title: "Folder Watch",
-                            detail: (model.watchedURL ?? model.scanTarget).map { "Checks every file that changes in \($0.path)." } ?? "Choose a folder on the Scan page first.",
+                            detail: model.watchedURL.map { "Checks every file that changes in \($0.path)." } ?? "Checks every file that changes in a folder you choose.",
                             systemImage: "eye",
                             status: model.folderWatchStatus,
-                            isOn: Binding(get: { model.folderWatchEnabled }, set: { model.setFolderWatch($0) })
+                            isOn: Binding(get: { model.folderWatchEnabled }, set: { model.setFolderWatch($0) }),
+                            buttonTitle: model.watchedURL == nil ? nil : "Change Folder…",
+                            buttonAction: model.chooseWatchedFolder
                         )
                         Divider()
                         AutomationToggleRow(
                             title: "Ask to scan connected drives",
-                            detail: "Sends a notification when you connect a USB drive or open a disk image. Nothing is scanned until you say so.",
+                            detail: "Asks when you connect a USB drive or open a disk image. Nothing is scanned until you say so.",
                             systemImage: "externaldrive.badge.plus",
                             status: nil,
                             isOn: Binding(
@@ -116,6 +118,8 @@ private struct AutomationToggleRow: View {
     var systemImage: String
     var status: String?
     @Binding var isOn: Bool
+    var buttonTitle: String?
+    var buttonAction: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -138,6 +142,10 @@ private struct AutomationToggleRow: View {
                 }
             }
             Spacer()
+            if let buttonTitle {
+                Button(buttonTitle, action: buttonAction)
+                    .controlSize(.small)
+            }
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)

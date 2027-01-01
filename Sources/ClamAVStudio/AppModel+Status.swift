@@ -6,6 +6,7 @@ struct HomeStatus {
     enum Action {
         case updateDefinitions
         case showHistory
+        case continueFullScan
     }
 
     var title: String
@@ -19,10 +20,7 @@ extension AppModel {
     /// Setup that stops scans or updates from working. Old definitions are
     /// handled by the status card, because scanning still works.
     var setupIsBlocking: Bool {
-        if !installation.canScan || !definitionReadiness.canScanWithClamAV || installation.updater == nil {
-            return true
-        }
-        return interfaceMode == .advanced && selectedBackend == .clamdscan && !daemonReadiness.canScan
+        !installation.canScan || !definitionReadiness.canScanWithClamAV || installation.updater == nil
     }
 
     /// True at launch, before ClamAV has been looked for.
@@ -106,9 +104,32 @@ extension AppModel {
                 title: "The last scan was stopped",
                 detail: "\(when)\n\(report.resultSummaryText)",
                 systemImage: symbol,
-                tint: .secondary
+                tint: .secondary,
+                action: report.preset == .full && resumableFullScan != nil ? .continueFullScan : nil
             )
         }
+    }
+
+    // MARK: - Menu bar
+
+    /// Agrees with Home: a tick means there is nothing to do.
+    var menuBarState: MenuBarState {
+        if liveScan != nil { return .scanning }
+        if !pendingThreats.isEmpty { return .threats }
+        guard hasCheckedInstallation else { return .checking }
+        if setupIsBlocking || definitionFreshness == .stale { return .needsAttention }
+        switch latestReport?.outcome {
+        case .incomplete, .failed, nil: return .needsAttention
+        case .noThreatsFound, .threatsFound, .cancelled: return .good
+        }
+    }
+
+    var menuBarTitle: String {
+        if let liveScan { return "Scanning \(liveScan.title)" }
+        if !pendingThreats.isEmpty { return homeStatus.title }
+        guard hasCheckedInstallation else { return "Looking for ClamAV…" }
+        if setupIsBlocking { return "Setup isn't finished" }
+        return menuBarState == .good ? "Nothing needs your attention" : homeStatus.title
     }
 
     // MARK: - Automatic scans

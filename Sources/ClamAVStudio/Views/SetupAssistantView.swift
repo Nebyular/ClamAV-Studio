@@ -128,8 +128,6 @@ private struct SetupStepRow: View {
             return "ellipsis.circle"
         case .definitions:
             return "arrow.triangle.2.circlepath"
-        case .daemon:
-            return "wrench.and.screwdriver"
         }
     }
 
@@ -141,8 +139,6 @@ private struct SetupStepRow: View {
             return "Choose freshclam if ClamAV Studio couldn't find it"
         case .definitions:
             return "Download the latest definitions"
-        case .daemon:
-            return "Set up clamd so clamdscan can use it"
         }
     }
 
@@ -154,8 +150,6 @@ private struct SetupStepRow: View {
             model.chooseUpdaterExecutable()
         case .definitions:
             model.updateDefinitions()
-        case .daemon:
-            model.setupDaemon()
         }
     }
 }

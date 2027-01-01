@@ -2,51 +2,43 @@ import Foundation
 
 public struct ClamAVInstallation: Equatable, Sendable {
     public var scanner: URL?
-    public var daemonScanner: URL?
     public var daemon: URL?
     public var updater: URL?
     public var yara: URL?
     public var signatureDatabase: URL?
     public var versionDescription: String?
-    public var daemonVersionDescription: String?
     public var yaraVersionDescription: String?
 
     public init(
         scanner: URL?,
-        daemonScanner: URL?,
         daemon: URL?,
         updater: URL?,
         yara: URL?,
         signatureDatabase: URL?,
         versionDescription: String?,
-        daemonVersionDescription: String?,
         yaraVersionDescription: String?
     ) {
         self.scanner = scanner
-        self.daemonScanner = daemonScanner
         self.daemon = daemon
         self.updater = updater
         self.yara = yara
         self.signatureDatabase = signatureDatabase
         self.versionDescription = versionDescription
-        self.daemonVersionDescription = daemonVersionDescription
         self.yaraVersionDescription = yaraVersionDescription
     }
 
     public static let unknown = ClamAVInstallation(
         scanner: nil,
-        daemonScanner: nil,
         daemon: nil,
         updater: nil,
         yara: nil,
         signatureDatabase: nil,
         versionDescription: nil,
-        daemonVersionDescription: nil,
         yaraVersionDescription: nil
     )
 
     public var canScan: Bool {
-        scanner != nil || daemonScanner != nil
+        scanner != nil || daemon != nil
     }
 
     public var canUpdateDefinitions: Bool {
@@ -57,8 +49,6 @@ public struct ClamAVInstallation: Equatable, Sendable {
         switch backend {
         case .clamscan:
             return scanner
-        case .clamdscan:
-            return daemonScanner
         case .yara:
             return yara
         case .engine:
@@ -219,131 +209,24 @@ public struct DefinitionReadiness: Equatable, Sendable {
     }
 }
 
-public enum DaemonConfigurationState: String, Codable, Equatable, Sendable {
-    case unavailable
-    case missing
-    case sampleOnly
-    case exampleTemplate
-    case ready
-
-    public var displayName: String {
-        switch self {
-        case .unavailable:
-            return "Not detected"
-        case .missing:
-            return "Missing"
-        case .sampleOnly:
-            return "Sample file only"
-        case .exampleTemplate:
-            return "Not set up yet"
-        case .ready:
-            return "Ready"
-        }
-    }
-}
-
-public struct DaemonReadiness: Equatable, Sendable {
-    public var configurationState: DaemonConfigurationState
-    public var configurationPath: URL?
-    public var sampleConfigurationPath: URL?
-    public var canScan: Bool
-    public var statusMessage: String
-    public var diagnosticOutput: String
-    public var scanLimits: DaemonScanLimits?
-
-    public init(
-        configurationState: DaemonConfigurationState,
-        configurationPath: URL? = nil,
-        sampleConfigurationPath: URL? = nil,
-        canScan: Bool = false,
-        statusMessage: String,
-        diagnosticOutput: String = "",
-        scanLimits: DaemonScanLimits? = nil
-    ) {
-        self.configurationState = configurationState
-        self.configurationPath = configurationPath
-        self.sampleConfigurationPath = sampleConfigurationPath
-        self.canScan = canScan
-        self.statusMessage = statusMessage
-        self.diagnosticOutput = diagnosticOutput
-        self.scanLimits = scanLimits
-    }
-
-    public static let unknown = DaemonReadiness(
-        configurationState: .unavailable,
-        statusMessage: "ClamAV Daemon hasn't been checked yet."
-    )
-}
-
-public struct DaemonScanLimits: Equatable, Sendable {
-    public var maxFileSize: String?
-    public var maxScanSize: String?
-    public var maxRecursion: String?
-    public var alertsWhenLimitsAreExceeded: Bool?
-
-    public init(
-        maxFileSize: String? = nil,
-        maxScanSize: String? = nil,
-        maxRecursion: String? = nil,
-        alertsWhenLimitsAreExceeded: Bool? = nil
-    ) {
-        self.maxFileSize = maxFileSize
-        self.maxScanSize = maxScanSize
-        self.maxRecursion = maxRecursion
-        self.alertsWhenLimitsAreExceeded = alertsWhenLimitsAreExceeded
-    }
-
-    public var summary: String {
-        var parts: [String] = []
-        if let maxFileSize {
-            parts.append("file \(maxFileSize)")
-        }
-        if let maxScanSize {
-            parts.append("scan \(maxScanSize)")
-        }
-        if let maxRecursion {
-            parts.append("depth \(maxRecursion)")
-        }
-        if let alertsWhenLimitsAreExceeded {
-            parts.append(alertsWhenLimitsAreExceeded ? "limit alerts on" : "limit alerts off")
-        }
-        return parts.isEmpty ? "Uses clamd defaults" : parts.joined(separator: ", ")
-    }
-}
-
-public struct DaemonConfigurationReport: Equatable, Sendable {
-    public var configurationPath: URL
-    public var backupPath: URL?
-    public var databaseDirectory: URL
-    public var socketPath: URL
-    public var wroteConfiguration: Bool
-    public var transcript: String
-
-    public init(
-        configurationPath: URL,
-        backupPath: URL? = nil,
-        databaseDirectory: URL,
-        socketPath: URL,
-        wroteConfiguration: Bool,
-        transcript: String
-    ) {
-        self.configurationPath = configurationPath
-        self.backupPath = backupPath
-        self.databaseDirectory = databaseDirectory
-        self.socketPath = socketPath
-        self.wroteConfiguration = wroteConfiguration
-        self.transcript = transcript
-    }
-}
-
 public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
     /// ClamAV Studio's own clamd, kept ready by the app and fed over its socket.
     case engine
     case clamscan
-    case clamdscan
     case yara
 
     public var id: String { rawValue }
+
+    /// Reports from 0.2 may name the daemon mode that was removed in 0.3.
+    /// ClamAV did that scan, so they're shown as ClamAV.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        guard let backend = ScanBackend(rawValue: name == "clamdscan" ? "clamscan" : name) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown scan engine \(name)")
+        }
+        self = backend
+    }
 
     public var displayName: String {
         switch self {
@@ -351,8 +234,6 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
             return "Fast Engine"
         case .clamscan:
             return "ClamAV"
-        case .clamdscan:
-            return "ClamAV Daemon"
         case .yara:
             return "YARA"
         }
@@ -364,8 +245,6 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
             return "clamd"
         case .clamscan:
             return "clamscan"
-        case .clamdscan:
-            return "clamdscan"
         case .yara:
             return "yara"
         }
@@ -376,9 +255,7 @@ public enum ScanBackend: String, CaseIterable, Codable, Identifiable, Sendable {
         case .engine:
             return "Best for almost everything. It stays loaded between scans and uses every processor core."
         case .clamscan:
-            return "Starts fresh for each scan, so it's slower. It can look deeper into large files and archives. If you choose it, Quick Scan and Full Scan use it too."
-        case .clamdscan:
-            return "Uses a clamd service you run yourself. Applies to scans from this page."
+            return "Starts fresh for each scan, so it's slower. If you choose it, Quick Scan and Full Scan use it too."
         case .yara:
             return "Checks files against your own YARA rules instead of malware definitions. Applies to scans from this page."
         }
@@ -419,18 +296,15 @@ public struct EngineUpdatePlan: Codable, Equatable, Identifiable, Sendable {
     public var packageManager: PackageManagerInstallation
     public var previewArguments: [String]
     public var updateArguments: [String]
-    public var serviceArguments: [String]?
 
     public init(
         packageManager: PackageManagerInstallation,
         previewArguments: [String],
-        updateArguments: [String],
-        serviceArguments: [String]? = nil
+        updateArguments: [String]
     ) {
         self.packageManager = packageManager
         self.previewArguments = previewArguments
         self.updateArguments = updateArguments
-        self.serviceArguments = serviceArguments
     }
 
     public var previewCommand: String {
@@ -448,192 +322,64 @@ public struct EngineUpdateReport: Codable, Equatable, Sendable {
     public var plan: EngineUpdatePlan
     public var terminationStatus: Int32
     public var transcript: String
-    public var serviceTerminationStatus: Int32?
-    public var serviceTranscript: String?
 
     public init(
         startedAt: Date,
         endedAt: Date,
         plan: EngineUpdatePlan,
         terminationStatus: Int32,
-        transcript: String,
-        serviceTerminationStatus: Int32? = nil,
-        serviceTranscript: String? = nil
+        transcript: String
     ) {
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.plan = plan
         self.terminationStatus = terminationStatus
         self.transcript = transcript
-        self.serviceTerminationStatus = serviceTerminationStatus
-        self.serviceTranscript = serviceTranscript
     }
 
     public var completedSuccessfully: Bool {
-        terminationStatus == 0 && (serviceTerminationStatus == nil || serviceTerminationStatus == 0)
+        terminationStatus == 0
     }
 }
 
-public enum ScanProfile: String, CaseIterable, Codable, Identifiable, Sendable {
-    case balanced
-    case deep
-    case archives
-    case multiscan
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .balanced:
-            return "Balanced"
-        case .deep:
-            return "Deep"
-        case .archives:
-            return "Archives"
-        case .multiscan:
-            return "Multiscan"
-        }
-    }
-
-    public func displayName(for backend: ScanBackend) -> String {
-        if backend == .clamdscan, self == .balanced {
-            return "Standard"
-        }
-        return displayName
-    }
-
-    public static func available(for backend: ScanBackend) -> [ScanProfile] {
-        switch backend {
-        case .clamscan:
-            return [.balanced, .deep, .archives]
-        case .clamdscan:
-            return [.balanced, .multiscan]
-        case .yara, .engine:
-            return []
-        }
-    }
-
-    public var plainLanguageSummary: String {
-        switch self {
-        case .balanced:
-            return "Checks everyday files and common archives."
-        case .deep:
-            return "Checks more layers of archives. Takes longer."
-        case .archives:
-            return "Uses the highest limits for ZIPs and other archives."
-        case .multiscan:
-            return "Splits a folder across several clamd workers."
-        }
-    }
-
-    public var userCaution: String {
-        switch self {
-        case .balanced:
-            return "Start here."
-        case .deep:
-            return "Useful if you think something is hidden."
-        case .archives:
-            return "Use it on one folder, because it's slow on a whole drive."
-        case .multiscan:
-            return "Only works with ClamAV Daemon."
-        }
-    }
-
-    public func plainLanguageSummary(for backend: ScanBackend) -> String {
-        if backend == .clamdscan {
-            switch self {
-            case .balanced:
-                return "Scans files one at a time."
-            case .multiscan:
-                return "Scans several files at once, which is faster for folders."
-            case .deep, .archives:
-                return "Set in clamd.conf."
-            }
-        }
-        return plainLanguageSummary
-    }
-
-    public func userCaution(for backend: ScanBackend) -> String {
-        if backend == .clamdscan {
-            switch self {
-            case .balanced:
-                return "Size and depth limits come from clamd.conf."
-            case .multiscan:
-                return "Size and depth limits come from clamd.conf."
-            case .deep, .archives:
-                return "Choose Standard or Multiscan."
-            }
-        }
-        return userCaution
-    }
-
-    /// The profile's own limits, raised to `sizeLimit` if that is higher.
-    func limitArguments(sizeLimit: ScanSizeLimit?) -> [String] {
-        let (file, scan, recursion): (Int, Int, Int)
-        switch self {
-        case .balanced: (file, scan, recursion) = (100, 500, 16)
-        case .deep, .multiscan: (file, scan, recursion) = (400, 2048, 24)
-        case .archives: (file, scan, recursion) = (1024, 4096, 32)
-        }
-        var arguments = self == .balanced ? [] : ["--scan-archive=yes"]
-        let fileLimit = max(file, sizeLimit?.fileMegabytes ?? 0)
-        arguments.append("--max-filesize=\(fileLimit)M")
-        arguments.append("--max-scansize=\(max(scan, sizeLimit?.scanMegabytes ?? 0))M")
-        arguments.append("--max-recursion=\(recursion)")
-        // Enough time for the biggest file these limits allow.
-        if let needed = ScanSizeLimit.allCases.first(where: { $0.fileMegabytes >= fileLimit }), needed != .standard {
-            arguments.append("--max-scantime=\(needed.scanSeconds * 1000)")
-        }
-        return arguments
-    }
-}
-
-public struct ScanOptions: Codable, Equatable, Sendable {
-    public var profile: ScanProfile
+/// How clamscan is run. clamd takes its settings from its own configuration.
+public struct ScanOptions: Equatable, Sendable {
     public var recursive: Bool
     public var databasePath: URL?
-    public var clamdConfigPath: URL?
     public var streamCleanFiles: Bool
     /// When set, clamscan reads the files to scan from this newline-separated
     /// list instead of walking the target itself.
     public var fileListPath: URL?
-    /// clamscan only. clamd takes its limits from its own configuration.
-    public var sizeLimit: ScanSizeLimit?
+    public var sizeLimit: ScanSizeLimit
+    public var detectsUnwantedApps: Bool
 
     public init(
-        profile: ScanProfile = .balanced,
         recursive: Bool = true,
         databasePath: URL? = nil,
-        clamdConfigPath: URL? = nil,
         streamCleanFiles: Bool = false,
         fileListPath: URL? = nil,
-        sizeLimit: ScanSizeLimit? = nil
+        sizeLimit: ScanSizeLimit = .standard,
+        detectsUnwantedApps: Bool = false
     ) {
-        self.profile = profile
         self.recursive = recursive
         self.databasePath = databasePath
-        self.clamdConfigPath = clamdConfigPath
         self.streamCleanFiles = streamCleanFiles
         self.fileListPath = fileListPath
         self.sizeLimit = sizeLimit
-    }
-
-    public func arguments(target: URL, backend: ScanBackend) -> [String] {
-        switch backend {
-        case .clamscan:
-            return clamscanArguments(target: target)
-        case .clamdscan:
-            return clamdscanArguments(target: target)
-        case .yara, .engine:
-            return []
-        }
+        self.detectsUnwantedApps = detectsUnwantedApps
     }
 
     public func clamscanArguments(target: URL) -> [String] {
         var arguments = [
             "--stdout",
             "--bell=no",
-            "--alert-exceeds-max=yes"
+            "--alert-exceeds-max=yes",
+            "--scan-archive=yes",
+            "--max-filesize=\(sizeLimit.fileMegabytes)M",
+            "--max-scansize=\(sizeLimit.scanMegabytes)M",
+            "--max-scantime=\(sizeLimit.scanSeconds * 1000)",
+            "--max-recursion=\(ScanSizeLimit.archiveDepth)",
+            "--detect-pua=\(detectsUnwantedApps ? "yes" : "no")"
         ]
         if fileListPath == nil {
             arguments.append(recursive ? "--recursive=yes" : "--recursive=no")
@@ -644,37 +390,11 @@ public struct ScanOptions: Codable, Equatable, Sendable {
         if let databasePath {
             arguments.append("--database=\(databasePath.path)")
         }
-
-        arguments.append(contentsOf: profile.limitArguments(sizeLimit: sizeLimit))
         if let fileListPath {
             arguments.append("--file-list=\(fileListPath.path)")
         } else {
             arguments.append(target.path)
         }
-        return arguments
-    }
-
-    public func clamdscanArguments(target: URL) -> [String] {
-        var arguments = [
-            "--stdout",
-            "--fdpass"
-        ]
-
-        if let clamdConfigPath {
-            arguments.append("--config-file=\(clamdConfigPath.path)")
-        }
-
-        if streamCleanFiles {
-            arguments.append("--verbose")
-        } else {
-            arguments.append("--infected")
-        }
-
-        if profile == .multiscan {
-            arguments.append("--multiscan")
-        }
-
-        arguments.append(target.path)
         return arguments
     }
 }
@@ -718,6 +438,8 @@ public enum FindingKind: String, Codable, Equatable, Sendable {
     case malware
     case scanLimit
     case encrypted
+    /// Malware by name, but in a file the user always ignores.
+    case allowed
 
     public static func classify(signature: String) -> FindingKind {
         let normalized = signature.lowercased()
@@ -850,7 +572,6 @@ public enum ScanOutcome: String, Codable, Equatable, Sendable {
 public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var target: URL
-    public var profile: ScanProfile
     public var backend: ScanBackend
     public var startedAt: Date
     public var endedAt: Date
@@ -872,7 +593,6 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     public init(
         id: UUID = UUID(),
         target: URL,
-        profile: ScanProfile,
         backend: ScanBackend = .clamscan,
         startedAt: Date,
         endedAt: Date,
@@ -890,7 +610,6 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.target = target
-        self.profile = profile
         self.backend = backend
         self.startedAt = startedAt
         self.endedAt = endedAt
@@ -912,21 +631,20 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
             return findings.contains { $0.effectiveKind == .malware }
         }
         return (summary.infectedFiles ?? 0) > 0
-            || ((backend == .clamscan || backend == .clamdscan) && terminationStatus == 1)
+            || (backend == .clamscan && terminationStatus == 1)
     }
 
     /// Whether the scanner ran to the end. Skipped or unreadable files make a
     /// scan *incomplete*, not *failed*.
     public var completedSuccessfully: Bool {
         switch backend {
-        case .clamscan, .clamdscan:
-            // clamscan and clamdscan exit with 2 when *any* file had an error,
-            // for example one folder macOS would not let them read. If the scan
-            // still produced a summary, it ran to the end.
+        case .clamscan:
+            // clamscan exits with 2 when *any* file had an error, for example
+            // one folder macOS would not let it read. If the scan still
+            // produced a summary, it ran to the end.
             if terminationStatus == 0 || terminationStatus == 1 {
                 return true
             }
-            // clamdscan's summary has no file count, only errors.
             return terminationStatus == 2 && (summary.scannedFiles != nil || summary.totalErrors != nil)
         case .engine:
             return terminationStatus != 2
@@ -984,7 +702,12 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var coverageFindings: [ThreatFinding] {
-        findings.filter { $0.effectiveKind != .malware }
+        findings.filter { $0.effectiveKind != .malware && $0.effectiveKind != .allowed }
+    }
+
+    /// Detections in files the user always ignores.
+    public var allowedFindings: [ThreatFinding] {
+        findings.filter { $0.effectiveKind == .allowed }
     }
 
     public var outcome: ScanOutcome {
@@ -1033,6 +756,12 @@ public struct ScanReport: Codable, Identifiable, Equatable, Sendable {
         let malware = malwareFindings.count
         if malware > 0 {
             parts.append(Self.count(malware, "threat", "threats"))
+        }
+        if !allowedFindings.isEmpty {
+            parts.append(Self.count(allowedFindings.count, "file", "files") + " you always ignore")
+        }
+        if let earlier = coverage?.alreadyCheckedCount, earlier > 0 {
+            parts.append(Self.count(earlier, "file", "files") + " checked before it was stopped")
         }
         let limits = coverageFindings.filter { $0.effectiveKind == .scanLimit }.count
         if limits > 0 {

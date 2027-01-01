@@ -68,10 +68,15 @@ private struct QuarantineRow: View {
                 Text("Found in \(item.originalURL.deletingLastPathComponent().lastPathComponent) · quarantined \(item.quarantinedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text(item.signature)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                HStack(spacing: 6) {
+                    Text("\(ThreatExplanation(signature: item.signature).title) · \(item.signature)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    ThreatInfoButton(signature: item.signature, lookUp: item.sha256.map { hash in
+                        { model.lookUpOnVirusTotal(sha256: hash) }
+                    })
+                }
 
                 if model.interfaceMode == .advanced {
                     Text(item.originalPath)

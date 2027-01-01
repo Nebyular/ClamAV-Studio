@@ -59,8 +59,12 @@ public final class ScanProgressRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var state = ScanProgressSnapshot()
     private var cancelled = false
+    private let allowed: AllowedFiles
 
-    public init() {}
+    /// Detections in `allowed` files are never shown as threats.
+    public init(allowed: AllowedFiles = AllowedFiles()) {
+        self.allowed = allowed
+    }
 
     public var snapshot: ScanProgressSnapshot {
         lock.lock(); defer { lock.unlock() }
@@ -107,6 +111,7 @@ public final class ScanProgressRecorder: @unchecked Sendable {
     }
 
     public func found(_ finding: ThreatFinding) {
+        guard !allowed.contains(path: finding.filePath) else { return }
         lock.lock()
         if !state.findings.contains(where: { $0.filePath == finding.filePath && $0.signature == finding.signature }) {
             state.findings.append(finding)
@@ -139,7 +144,7 @@ public enum ScanEngine: Sendable {
     /// ClamAV Studio's own clamd, reached over its socket with descriptor passing.
     case managed(ManagedClamdEngine, workers: Int)
     /// A one-off clamscan process over an explicit file list.
-    case clamscan(executable: URL, profile: ScanProfile, databasePath: URL?, sizeLimit: ScanSizeLimit = .standard)
+    case clamscan(executable: URL, databasePath: URL?, sizeLimit: ScanSizeLimit = .standard, detectsUnwantedApps: Bool = false)
     /// A clamd that is already running, such as the app's engine when a
     /// background schedule fires while ClamAV Studio is open.
     case socket(path: String, workers: Int)
@@ -160,7 +165,8 @@ public struct ScanRunner: Sendable {
         engine: ScanEngine,
         preset: ScanPreset,
         recorder: ScanProgressRecorder,
-        priority: EnginePriority = .interactive
+        priority: EnginePriority = .interactive,
+        resume: ScanResumePoint? = nil
     ) async -> ScanReport {
         let startedAt = Date()
         switch engine {
@@ -172,6 +178,7 @@ public struct ScanRunner: Sendable {
                 preset: preset,
                 recorder: recorder,
                 priority: priority,
+                resume: resume,
                 startedAt: startedAt
             )
         case .socket(let path, let workers):
@@ -186,15 +193,17 @@ public struct ScanRunner: Sendable {
                 preset: preset,
                 recorder: recorder,
                 priority: priority,
+                resume: resume,
                 startedAt: startedAt
             )
-        case .clamscan(let executable, let profile, let databasePath, let sizeLimit):
+        case .clamscan(let executable, let databasePath, let sizeLimit, let detectsUnwantedApps):
             return await runClamscan(
                 scope: scope,
                 executable: executable,
-                profile: profile,
                 databasePath: databasePath,
                 sizeLimit: sizeLimit,
+                detectsUnwantedApps: detectsUnwantedApps,
+                resume: resume,
                 preset: preset,
                 recorder: recorder,
                 priority: priority,
@@ -212,6 +221,7 @@ public struct ScanRunner: Sendable {
         preset: ScanPreset,
         recorder: ScanProgressRecorder,
         priority: EnginePriority,
+        resume: ScanResumePoint?,
         startedAt: Date
     ) async -> ScanReport {
         do {
@@ -230,6 +240,7 @@ public struct ScanRunner: Sendable {
             preset: preset,
             recorder: recorder,
             priority: priority,
+            resume: resume,
             startedAt: startedAt
         )
     }
@@ -241,6 +252,7 @@ public struct ScanRunner: Sendable {
         preset: ScanPreset,
         recorder: ScanProgressRecorder,
         priority: EnginePriority,
+        resume: ScanResumePoint?,
         startedAt: Date
     ) async -> ScanReport {
         let queue = BlockingFileQueue()
@@ -259,23 +271,30 @@ public struct ScanRunner: Sendable {
                         defer { group.leave() }
                         while let file = queue.next() {
                             if recorder.isCancelled || collector.engineFailure != nil { break }
-                            Self.scan(file: file, client: client, recorder: recorder, collector: collector, home: enumerator.home)
+                            Self.scan(file: file, client: client, recorder: recorder, collector: collector, home: enumerator.home, resume: resume)
                         }
                     }
                 }
 
                 DispatchQueue.global(qos: qos).async {
-                    let coverage = enumerator.enumerate(
+                    var alreadyChecked = 0
+                    var coverage = enumerator.enumerate(
                         scope,
                         shouldStop: { recorder.isCancelled || collector.engineFailure != nil }
                     ) { file in
+                        if resume?.contains(file) == true {
+                            alreadyChecked += 1
+                            return
+                        }
                         recorder.discovered(file)
                         queue.push(file)
                     }
+                    if alreadyChecked > 0 { coverage.alreadyCheckedCount = alreadyChecked }
+                    let finished = coverage
                     recorder.finishDiscovery()
                     queue.finish()
                     group.notify(queue: .global()) {
-                        continuation.resume(returning: coverage)
+                        continuation.resume(returning: finished)
                     }
                 }
             }
@@ -308,7 +327,6 @@ public struct ScanRunner: Sendable {
 
         return ScanReport(
             target: scope.primaryTarget,
-            profile: .deep,
             backend: .engine,
             startedAt: startedAt,
             endedAt: endedAt,
@@ -334,7 +352,8 @@ public struct ScanRunner: Sendable {
         client: ClamdClient,
         recorder: ScanProgressRecorder,
         collector: ScanResultCollector,
-        home: String
+        home: String,
+        resume: ScanResumePoint?
     ) {
         let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else {
@@ -350,7 +369,7 @@ public struct ScanRunner: Sendable {
         do {
             switch try client.scan(fileDescriptor: fd, isCancelled: { recorder.isCancelled }) {
             case .clean:
-                break
+                resume?.record(file)
             case .found(let signature):
                 let finding = ThreatFinding(
                     filePath: file.path,
@@ -377,9 +396,10 @@ public struct ScanRunner: Sendable {
     private func runClamscan(
         scope: ScanScope,
         executable: URL,
-        profile: ScanProfile,
         databasePath: URL?,
         sizeLimit: ScanSizeLimit,
+        detectsUnwantedApps: Bool,
+        resume: ScanResumePoint?,
         preset: ScanPreset,
         recorder: ScanProgressRecorder,
         priority: EnginePriority,
@@ -391,7 +411,7 @@ public struct ScanRunner: Sendable {
             .appendingPathComponent("ClamAV Studio", isDirectory: true)
             .appendingPathComponent("filelist-\(UUID().uuidString).txt")
 
-        let prepared: (coverage: ScanCoverage, sizes: [String: Int64])? = await Task.detached(priority: .userInitiated) {
+        let prepared: (coverage: ScanCoverage, files: [String: EnumeratedFile])? = await Task.detached(priority: .userInitiated) {
             try? FileManager.default.createDirectory(
                 at: listURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true,
@@ -402,11 +422,16 @@ public struct ScanRunner: Sendable {
                 return nil
             }
             defer { try? handle.close() }
-            var sizes: [String: Int64] = [:]
+            var files: [String: EnumeratedFile] = [:]
             var buffer = Data()
-            let coverage = enumerator.enumerate(scope, shouldStop: { recorder.isCancelled }) { file in
+            var alreadyChecked = 0
+            var coverage = enumerator.enumerate(scope, shouldStop: { recorder.isCancelled }) { file in
+                if resume?.contains(file) == true {
+                    alreadyChecked += 1
+                    return
+                }
                 recorder.discovered(file)
-                sizes[file.path] = file.size
+                files[file.path] = file
                 buffer.append(contentsOf: Array(file.path.utf8))
                 buffer.append(0x0A)
                 if buffer.count > 262_144 {
@@ -415,7 +440,8 @@ public struct ScanRunner: Sendable {
                 }
             }
             handle.write(buffer)
-            return (coverage, sizes)
+            if alreadyChecked > 0 { coverage.alreadyCheckedCount = alreadyChecked }
+            return (coverage, files)
         }.value
         recorder.finishDiscovery()
         defer { try? FileManager.default.removeItem(at: listURL) }
@@ -426,21 +452,20 @@ public struct ScanRunner: Sendable {
         if recorder.isCancelled {
             return cancelledReport(scope: scope, preset: preset, startedAt: startedAt, coverage: prepared.coverage, backend: .clamscan)
         }
-        if prepared.coverage.filesDiscovered == 0 {
+        if prepared.files.isEmpty {
             return emptyReport(scope: scope, preset: preset, startedAt: startedAt, coverage: prepared.coverage, backend: .clamscan)
         }
 
         recorder.setStatus("Loading ClamAV signatures…")
         let options = ScanOptions(
-            profile: profile,
             recursive: false,
             databasePath: databasePath,
             streamCleanFiles: true,
             fileListPath: listURL,
-            sizeLimit: sizeLimit
+            sizeLimit: sizeLimit,
+            detectsUnwantedApps: detectsUnwantedApps
         )
-        let sizes = prepared.sizes
-        let progress = ClamscanLineRouter(recorder: recorder, sizes: sizes, home: enumerator.home)
+        let progress = ClamscanLineRouter(recorder: recorder, files: prepared.files, home: enumerator.home, resume: resume)
         let result: CommandResult
         do {
             result = try await withTaskCancellationHandler {
@@ -464,11 +489,15 @@ public struct ScanRunner: Sendable {
         var summary = progress.summary.merging(parsed.summary)
         summary.elapsedSeconds = endedAt.timeIntervalSince(startedAt)
         var coverage = prepared.coverage
-        summary.totalErrors = coverage.record(progress.readErrors, reportedErrors: summary.totalErrors)
+        // Left empty when clamscan printed no summary: that's how a scan that
+        // never ran is told apart from a clean one.
+        let errors = coverage.record(progress.readErrors, reportedErrors: summary.totalErrors)
+        if summary.scannedFiles != nil {
+            summary.totalErrors = errors
+        }
 
         return ScanReport(
             target: scope.primaryTarget,
-            profile: profile,
             backend: .clamscan,
             startedAt: startedAt,
             endedAt: endedAt,
@@ -489,7 +518,6 @@ public struct ScanRunner: Sendable {
     private func failureReport(scope: ScanScope, preset: ScanPreset, startedAt: Date, message: String) -> ScanReport {
         ScanReport(
             target: scope.primaryTarget,
-            profile: .deep,
             backend: .engine,
             startedAt: startedAt,
             endedAt: Date(),
@@ -505,7 +533,6 @@ public struct ScanRunner: Sendable {
     private func cancelledReport(scope: ScanScope, preset: ScanPreset, startedAt: Date, coverage: ScanCoverage, backend: ScanBackend) -> ScanReport {
         ScanReport(
             target: scope.primaryTarget,
-            profile: .balanced,
             backend: backend,
             startedAt: startedAt,
             endedAt: Date(),
@@ -523,7 +550,6 @@ public struct ScanRunner: Sendable {
     private func emptyReport(scope: ScanScope, preset: ScanPreset, startedAt: Date, coverage: ScanCoverage, backend: ScanBackend) -> ScanReport {
         ScanReport(
             target: scope.primaryTarget,
-            profile: .balanced,
             backend: backend,
             startedAt: startedAt,
             endedAt: Date(),
@@ -633,16 +659,18 @@ final class ScanResultCollector: @unchecked Sendable {
 final class ClamscanLineRouter: @unchecked Sendable {
     private let lock = NSLock()
     private let recorder: ScanProgressRecorder
-    private let sizes: [String: Int64]
+    private let files: [String: EnumeratedFile]
+    private let resume: ScanResumePoint?
     private var storedFindings: [ThreatFinding] = []
     private var storedSummary = ScanSummary()
     private let home: String
     private var storedReadErrors: [ScannerReadError] = []
 
-    init(recorder: ScanProgressRecorder, sizes: [String: Int64], home: String) {
+    init(recorder: ScanProgressRecorder, files: [String: EnumeratedFile], home: String, resume: ScanResumePoint?) {
+        self.resume = resume
         self.home = home
         self.recorder = recorder
-        self.sizes = sizes
+        self.files = files
     }
 
     var findings: [ThreatFinding] { lock.lock(); defer { lock.unlock() }; return storedFindings }
@@ -656,11 +684,12 @@ final class ClamscanLineRouter: @unchecked Sendable {
         if let finding = ClamAVService.parseFinding(from: line) {
             lock.lock(); storedFindings.append(finding); lock.unlock()
             recorder.found(finding)
-            recorder.scanned(path: finding.filePath, size: sizes[finding.filePath] ?? 0)
+            recorder.scanned(path: finding.filePath, size: files[finding.filePath]?.size ?? 0)
             return
         }
         if let path = ClamAVService.parseScannedFile(from: line) {
-            recorder.scanned(path: path, size: sizes[path] ?? 0)
+            recorder.scanned(path: path, size: files[path]?.size ?? 0)
+            if let file = files[path] { resume?.record(file) }
             return
         }
         if line.localizedCaseInsensitiveContains("Virus(es) detected") {

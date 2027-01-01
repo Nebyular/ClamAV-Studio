@@ -7,16 +7,17 @@ struct ScanRequest {
     var scope: ScanScope
     var preset: ScanPreset
     var backend: ScanBackend
-    var profile: ScanProfile
     var source: String
     var scheduleID: UUID?
     var priority: EnginePriority
+    /// Files checked by a Full Scan that was stopped.
+    var resume: ScanResumePoint?
 }
 
 extension AppModel {
     // MARK: - Entry points
 
-    /// Scans the remembered target with the selected engine and profile (Advanced Scan page).
+    /// Scans the remembered target with the selected engine (Advanced Scan page).
     func startScan() {
         guard let target = scanTarget else {
             fail("Choose something to scan first.")
@@ -30,8 +31,31 @@ extension AppModel {
     }
 
     func startFullScan(source: String = "Manual") {
+        guard let resume = resumableFullScan else {
+            guard confirmFullScanIfNeeded() else { return }
+            startPresetScan(.full, source: source, priority: .interactive)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Continue your last Full Scan?"
+        alert.informativeText = "It was stopped after checking \(counted(resume.count, "file")). Continuing skips those, unless they've changed since."
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Start Over")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            continueFullScan(source: source)
+        case .alertSecondButtonReturn:
+            guard confirmFullScanIfNeeded() else { return }
+            startPresetScan(.full, source: source, priority: .interactive)
+        default:
+            break
+        }
+    }
+
+    func continueFullScan(source: String = "Manual") {
         guard confirmFullScanIfNeeded() else { return }
-        startPresetScan(.full, source: source, priority: .interactive)
+        startPresetScan(.full, source: source, priority: .interactive, resume: resumableFullScan)
     }
 
     func scanDownloadsFolder() {
@@ -72,7 +96,6 @@ extension AppModel {
             scope: makeScope(preset: .custom, targets: existing, recursive: true),
             preset: .custom,
             backend: backend,
-            profile: profileFor(backend),
             source: source,
             scheduleID: nil,
             priority: .interactive
@@ -98,16 +121,12 @@ extension AppModel {
         bookmarkStore.save(url, for: .scanTarget)
         rememberRecentTargets([url])
         addActivity("Chose \(url.lastPathComponent) to scan.", level: .note)
-        if folderWatchEnabled {
-            startFolderWatch()
-        }
     }
 
     /// Single-target scan used by the Scan page, schedules and Folder Watch fallbacks.
     func startScan(
         target: URL?,
         source: String,
-        profile: ScanProfile? = nil,
         backendOverride: ScanBackend? = nil,
         recursive: Bool? = nil,
         scheduleID: UUID? = nil,
@@ -122,21 +141,17 @@ extension AppModel {
             fail("Switch to Advanced to scan with YARA.")
             return
         }
-        let requestedProfile = profile ?? selectedProfile
-        let profiles = ScanProfile.available(for: backend)
-        let scanProfile = profiles.contains(requestedProfile) ? requestedProfile : (profiles.first ?? .deep)
         runScan(ScanRequest(
             scope: makeScope(preset: .custom, targets: [target], recursive: recursive ?? recursiveScan),
             preset: .custom,
             backend: backend,
-            profile: scanProfile,
             source: source,
             scheduleID: scheduleID,
             priority: priority
         ))
     }
 
-    func startPresetScan(_ preset: ScanPreset, source: String, scheduleID: UUID? = nil, priority: EnginePriority) {
+    func startPresetScan(_ preset: ScanPreset, source: String, scheduleID: UUID? = nil, priority: EnginePriority, resume: ScanResumePoint? = nil) {
         if priority == .interactive, !explainPrivacyPromptsIfNeeded() {
             return
         }
@@ -145,10 +160,11 @@ extension AppModel {
             scope: makeScope(preset: preset, targets: [], recursive: true),
             preset: preset,
             backend: backend,
-            profile: profileFor(backend),
             source: source,
             scheduleID: scheduleID,
-            priority: priority
+            priority: priority,
+            // Every Full Scan notes what it has checked, in case it's stopped.
+            resume: preset == .full ? (resume ?? ScanResumePoint()) : nil
         ))
     }
 
@@ -176,20 +192,12 @@ extension AppModel {
     }
 
     /// Presets and dropped items scan through the fast engine or clamscan,
-    /// never YARA or an external daemon.
+    /// never YARA.
     func presetBackend() -> ScanBackend {
         if interfaceMode == .advanced, selectedBackend == .clamscan {
             return .clamscan
         }
         return resolvedBackend(.engine)
-    }
-
-    func profileFor(_ backend: ScanBackend) -> ScanProfile {
-        let profiles = ScanProfile.available(for: backend)
-        if profiles.contains(selectedProfile) {
-            return selectedProfile
-        }
-        return profiles.first ?? .deep
     }
 
     var canStartQuickScan: Bool {
@@ -334,7 +342,6 @@ extension AppModel {
         activeScanTargets = request.scope.targets.map(\.url)
         var live = LiveScanState(
             target: request.scope.primaryTarget,
-            profile: request.profile,
             backend: request.backend,
             startedAt: Date()
         )
@@ -355,8 +362,10 @@ extension AppModel {
             )
         }
 
-        let recorder = ScanProgressRecorder()
+        let recorder = ScanProgressRecorder(allowed: AllowedFiles(allowedFiles))
         scanRecorder = recorder
+        activeResumePoint = request.resume
+        startSavingResumePoint()
         startProgressPolling(recorder)
 
         addActivity("Started scanning: \(live.title), \(request.backend.displayName) (\(request.source)).", level: .note)
@@ -373,8 +382,8 @@ extension AppModel {
             switch request.backend {
             case .engine, .clamscan:
                 report = await self.performScopedScan(request, recorder: recorder)
-            case .yara, .clamdscan:
-                report = await self.performLegacyScan(request, recorder: recorder)
+            case .yara:
+                report = await self.performYaraScan(request, recorder: recorder)
             }
             self.finishScan(report, request: request, recorder: recorder)
         }
@@ -391,7 +400,8 @@ extension AppModel {
                 engine: .managed(engine, workers: engineWorkerCount(for: request.priority)),
                 preset: request.preset,
                 recorder: recorder,
-                priority: request.priority
+                priority: request.priority,
+                resume: request.resume
             )
             engineState = await engine.state
 
@@ -403,10 +413,11 @@ extension AppModel {
                 recorder.setStatus("Loading definitions…")
                 return await scanRunner.run(
                     scope: request.scope,
-                    engine: .clamscan(executable: clamscan, profile: .balanced, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit),
+                    engine: .clamscan(executable: clamscan, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit, detectsUnwantedApps: detectsUnwantedApps),
                     preset: request.preset,
                     recorder: ScanProgressRecorderBridge.fresh(replacing: recorder, in: self),
-                    priority: request.priority
+                    priority: request.priority,
+                    resume: request.resume
                 )
             }
             return report
@@ -414,7 +425,7 @@ extension AppModel {
 
         guard let clamscan = installation.scanner else {
             return ScanReport(
-                target: request.scope.primaryTarget, profile: request.profile, backend: .clamscan,
+                target: request.scope.primaryTarget, backend: .clamscan,
                 startedAt: Date(), endedAt: Date(), terminationStatus: 2, findings: [],
                 summary: ScanSummary(), transcript: "ClamAV wasn't found.",
                 targets: request.scope.targets.map(\.url), preset: request.preset
@@ -422,20 +433,21 @@ extension AppModel {
         }
         return await scanRunner.run(
             scope: request.scope,
-            engine: .clamscan(executable: clamscan, profile: request.profile, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit),
+            engine: .clamscan(executable: clamscan, databasePath: installation.signatureDatabase, sizeLimit: scanSizeLimit, detectsUnwantedApps: detectsUnwantedApps),
             preset: request.preset,
             recorder: recorder,
-            priority: request.priority
+            priority: request.priority,
+            resume: request.resume
         )
     }
 
-    /// YARA and an external clamd keep their original single-target flow.
-    private func performLegacyScan(_ request: ScanRequest, recorder: ScanProgressRecorder) async -> ScanReport {
+    /// YARA walks the target itself, so it takes one file or folder at a time.
+    private func performYaraScan(_ request: ScanRequest, recorder: ScanProgressRecorder) async -> ScanReport {
         let target = request.scope.primaryTarget
         let startedAt = Date()
         let targetAccess = target.startAccessingSecurityScopedResource()
         let rulesURL = url(from: yaraRulesPath)
-        let rulesAccess = request.backend == .yara ? (rulesURL?.startAccessingSecurityScopedResource() ?? false) : false
+        let rulesAccess = rulesURL?.startAccessingSecurityScopedResource() ?? false
         defer {
             if targetAccess { target.stopAccessingSecurityScopedResource() }
             if rulesAccess { rulesURL?.stopAccessingSecurityScopedResource() }
@@ -458,49 +470,24 @@ extension AppModel {
             guard let executable = installation.executable(for: request.backend) else {
                 throw ClamAVError.scannerUnavailable
             }
-            var report: ScanReport
-            if request.backend == .yara {
-                guard let rulesURL else {
-                    throw ClamAVError.commandFailed("Choose a YARA rule file or folder before scanning.")
-                }
-                recorder.setStatus("Checking the YARA rules…")
-                let ruleFiles = try await service.validateYaraRules(source: rulesURL, executable: executable)
-                recorder.setStatus("Scanning with \(counted(ruleFiles.count, "YARA rule file")).")
-                report = try await service.scanYara(
-                    target: target,
-                    options: YaraScanOptions(ruleFiles: ruleFiles, recursive: request.scope.recursive),
-                    executable: executable,
-                    progressHandler: progress
-                )
-            } else {
-                recorder.setStatus("Counting files…")
-                let recursive = request.scope.recursive
-                let count = await Task.detached { Self.estimatedFileCount(for: target, recursive: recursive) }.value
-                if let count {
-                    recorder.setDiscovered(files: count, bytes: 0)
-                    recorder.finishDiscovery()
-                }
-                recorder.setStatus(nil)
-                report = try await service.scanStreaming(
-                    target: target,
-                    options: ScanOptions(
-                        profile: request.profile,
-                        recursive: request.scope.recursive,
-                        databasePath: installation.signatureDatabase,
-                        clamdConfigPath: url(from: clamdConfigPath) ?? daemonReadiness.configurationPath,
-                        streamCleanFiles: true
-                    ),
-                    scanner: executable,
-                    backend: request.backend,
-                    progressHandler: progress
-                )
+            guard let rulesURL else {
+                throw ClamAVError.commandFailed("Choose a YARA rule file or folder before scanning.")
             }
+            recorder.setStatus("Checking the YARA rules…")
+            let ruleFiles = try await service.validateYaraRules(source: rulesURL, executable: executable)
+            recorder.setStatus("Scanning with \(counted(ruleFiles.count, "YARA rule file")).")
+            var report = try await service.scanYara(
+                target: target,
+                options: YaraScanOptions(ruleFiles: ruleFiles, recursive: request.scope.recursive),
+                executable: executable,
+                progressHandler: progress
+            )
             report.preset = request.preset
             report.targets = [target]
             return report
         } catch {
             return ScanReport(
-                target: target, profile: request.profile, backend: request.backend,
+                target: target, backend: request.backend,
                 startedAt: startedAt, endedAt: Date(), terminationStatus: 2, findings: [],
                 summary: ScanSummary(), transcript: error.localizedDescription,
                 targets: [target], preset: request.preset
@@ -509,7 +496,7 @@ extension AppModel {
     }
 
     private func finishScan(_ finished: ScanReport, request: ScanRequest, recorder: ScanProgressRecorder) {
-        var report = applyingLargeFileChoice(finished)
+        var report = applyingLargeFileChoice(AllowedFiles(allowedFiles).apply(to: finished))
         report.source = request.source
         report.scheduleID = request.scheduleID
         if recorder.isCancelled || liveScan?.isCancelling == true {
@@ -529,6 +516,7 @@ extension AppModel {
         activeScanTargets = []
         workState = .idle
 
+        finishResumePoint(for: report)
         insertReport(report)
         let title = report.displayTitle
 
@@ -612,7 +600,7 @@ extension AppModel {
               let database = installation.signatureDatabase ?? definitionReadiness.databaseDirectory else {
             return nil
         }
-        return clamd.path + "|" + database.path + "|" + engineSizeLimit.rawValue
+        return clamd.path + "|" + database.path + "|" + engineSizeLimit.rawValue + "|" + String(engineDetectsUnwantedApps)
     }
 
     func managedEngineInstance() -> ManagedClamdEngine? {
@@ -635,7 +623,8 @@ extension AppModel {
                 databaseDirectory: database,
                 certsDirectory: definitionReadiness.certsDirectory,
                 maxThreads: max(ProcessInfo.processInfo.activeProcessorCount, 2),
-                sizeLimit: engineSizeLimit
+                sizeLimit: engineSizeLimit,
+                detectsUnwantedApps: engineDetectsUnwantedApps
             )
         )
         managedEngine = engine
@@ -671,7 +660,7 @@ extension AppModel {
 
     /// Unloads the engine after the configured idle time, unless watchers need it.
     func scheduleEngineIdleStop() {
-        applyEngineSizeLimit()
+        applyEngineSettings()
         engineIdleTask?.cancel()
         guard let managedEngine,
               !folderWatchEnabled,
@@ -705,14 +694,22 @@ extension AppModel {
     func setScanSizeLimit(_ value: ScanSizeLimit) {
         scanSizeLimit = value
         saveSettings()
-        applyEngineSizeLimit()
+        applyEngineSettings()
     }
 
-    /// The engine reads its limits when it starts, so a new limit needs a new
+    func setDetectsUnwantedApps(_ value: Bool) {
+        detectsUnwantedApps = value
+        saveSettings()
+        applyEngineSettings()
+    }
+
+    /// The engine reads its settings when it starts, so a change needs a new
     /// engine. Waits for running scans, which would lose theirs.
-    private func applyEngineSizeLimit() {
-        guard engineSizeLimit != scanSizeLimit, workState != .scanning, quietScanCount == 0 else { return }
+    private func applyEngineSettings() {
+        guard engineSizeLimit != scanSizeLimit || engineDetectsUnwantedApps != detectsUnwantedApps,
+              workState != .scanning, quietScanCount == 0 else { return }
         engineSizeLimit = scanSizeLimit
+        engineDetectsUnwantedApps = detectsUnwantedApps
         resetManagedEngineIfNeeded()
     }
 
@@ -728,8 +725,9 @@ extension AppModel {
 
     /// Called when the app quits: the private engine must not outlive it.
     func shutdown() {
-        managedEngine?.terminateNow()
         scanRecorder?.cancel()
+        saveResumePoint()
+        managedEngine?.terminateNow()
     }
 
     // MARK: - Background (quiet) scans
@@ -753,8 +751,7 @@ extension AppModel {
                     scope: makeScope(preset: .custom, targets: paths.map { URL(fileURLWithPath: $0) }, recursive: false),
                     preset: .custom,
                     backend: backend,
-                    profile: profileFor(backend),
-                    source: source,
+                            source: source,
                     scheduleID: nil,
                     priority: .background
                 ))
@@ -777,7 +774,7 @@ extension AppModel {
                 priority: .background
             )
             guard let self else { return }
-            report = self.applyingLargeFileChoice(report)
+            report = self.applyingLargeFileChoice(AllowedFiles(self.allowedFiles).apply(to: report))
             self.quietScanCount -= 1
             self.engineState = await engine.state
             self.scheduleEngineIdleStop()
@@ -803,7 +800,7 @@ extension AppModel {
 @MainActor
 enum ScanProgressRecorderBridge {
     static func fresh(replacing old: ScanProgressRecorder, in model: AppModel) -> ScanProgressRecorder {
-        let recorder = ScanProgressRecorder()
+        let recorder = ScanProgressRecorder(allowed: AllowedFiles(model.allowedFiles))
         if old.isCancelled { recorder.cancel() }
         model.scanRecorder = recorder
         model.startProgressPolling(recorder)

@@ -19,12 +19,12 @@ struct ClamAVStudioCLI {
             exit(64)
         }
 
-        let backend = ScanBackend(rawValue: value(after: "--backend", in: arguments) ?? "clamscan") ?? .clamscan
-        let profile = ScanProfile(rawValue: value(after: "--profile", in: arguments) ?? "balanced") ?? .balanced
+        // Schedules set up by 0.2 can still name the daemon mode, and its tool.
+        let knownBackend = ScanBackend(rawValue: value(after: "--backend", in: arguments) ?? "clamscan")
+        let backend = knownBackend ?? .clamscan
         let recursive = value(after: "--recursive", in: arguments) != "false"
-        let scannerPath = value(after: "--scanner", in: arguments)
+        let scannerPath = knownBackend == nil ? nil : value(after: "--scanner", in: arguments)
         let databasePath = value(after: "--database", in: arguments)
-        let clamdConfigPath = value(after: "--clamd-config", in: arguments)
         let yaraRules = value(after: "--yara-rules", in: arguments)
         let scheduleID = value(after: "--schedule-id", in: arguments).flatMap(UUID.init(uuidString:))
         let notifyOnCompletion = value(after: "--notify-complete", in: arguments) != "false"
@@ -34,6 +34,9 @@ struct ClamAVStudioCLI {
         let includeMedia = value(after: "--include-media", in: arguments) == "true"
         let pauseOnBattery = value(after: "--pause-on-battery", in: arguments) == "true"
         let sizeLimit = ScanSizeLimit(rawValue: value(after: "--size-limit", in: arguments) ?? "") ?? .standard
+        let detectsUnwantedApps = value(after: "--unwanted-apps", in: arguments) == "true"
+        let allowed = value(after: "--always-ignored", in: arguments)
+            .map { AllowedFiles(contentsOf: URL(fileURLWithPath: $0)) } ?? AllowedFiles()
         let engineSocket = value(after: "--engine-socket", in: arguments)
         let userExclusions = values(after: "--exclude", in: arguments).map { ExclusionRule($0) }
         let outputDirectory = value(after: "--output-dir", in: arguments)
@@ -54,11 +57,19 @@ struct ClamAVStudioCLI {
         let service = ClamAVService()
         let installation = await service.detectInstallation(
             scannerOverride: backend == .clamscan || backend == .engine ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
-            daemonScannerOverride: backend == .clamdscan ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
-            updaterOverride: nil,
+            updaterOverride: value(after: "--updater", in: arguments).map(URL.init(fileURLWithPath:)),
             yaraOverride: backend == .yara ? scannerPath.map(URL.init(fileURLWithPath:)) : nil,
             databaseOverride: databasePath.map(URL.init(fileURLWithPath:))
         )
+
+        if let freshclamDirectory = value(after: "--freshclam-dir", in: arguments) {
+            await updateDefinitionsIfDue(
+                service: service,
+                installation: installation,
+                directory: URL(fileURLWithPath: freshclamDirectory),
+                engineSocket: engineSocket
+            )
+        }
 
         do {
             var report: ScanReport
@@ -71,20 +82,6 @@ struct ClamAVStudioCLI {
                     target: targetURL,
                     options: YaraScanOptions(ruleFiles: ruleFiles, recursive: recursive),
                     executable: scanner
-                ) { _ in }
-
-            case .clamdscan:
-                guard let scanner = installation.daemonScanner else { throw ClamAVError.scannerUnavailable }
-                report = try await service.scanStreaming(
-                    target: targetURL,
-                    options: ScanOptions(
-                        profile: profile,
-                        recursive: recursive,
-                        databasePath: databasePath.map(URL.init(fileURLWithPath:)),
-                        clamdConfigPath: clamdConfigPath.map(URL.init(fileURLWithPath:))
-                    ),
-                    scanner: scanner,
-                    backend: .clamdscan
                 ) { _ in }
 
             case .clamscan, .engine:
@@ -112,7 +109,7 @@ struct ClamAVStudioCLI {
                     guard let scanner = installation.scanner else { throw ClamAVError.scannerUnavailable }
                     report = await runner.run(
                         scope: scope,
-                        engine: .clamscan(executable: scanner, profile: profile, databasePath: installation.signatureDatabase, sizeLimit: sizeLimit),
+                        engine: .clamscan(executable: scanner, databasePath: installation.signatureDatabase, sizeLimit: sizeLimit, detectsUnwantedApps: detectsUnwantedApps),
                         preset: preset,
                         recorder: ScanProgressRecorder(),
                         priority: .background
@@ -120,6 +117,7 @@ struct ClamAVStudioCLI {
                 }
             }
 
+            report = allowed.apply(to: report)
             report.source = "Background schedule"
             report.warnsAboutLargeFiles = value(after: "--warn-large-files", in: arguments) == "true"
             report.scheduleID = scheduleID
@@ -149,7 +147,6 @@ struct ClamAVStudioCLI {
             // Persist background failures too, so History does not stay silent.
             let report = ScanReport(
                 target: targetURL,
-                profile: profile,
                 backend: backend,
                 startedAt: startedAt,
                 endedAt: Date(),
@@ -169,6 +166,36 @@ struct ClamAVStudioCLI {
             }
             fputs("\(error.localizedDescription)\n", stderr)
             exit(1)
+        }
+    }
+
+    /// Once a day at most, shared with the app. A failed update never stops the
+    /// scan: older definitions still find most things.
+    private static func updateDefinitionsIfDue(
+        service: ClamAVService,
+        installation: ClamAVInstallation,
+        directory: URL,
+        engineSocket: String?
+    ) async {
+        let stamp = DefinitionCheckStamp(directory: directory)
+        guard let updater = installation.updater, stamp.isDue() else { return }
+        stamp.record()
+        do {
+            let report = try await service.updateDefinitions(
+                updater: updater,
+                database: installation.signatureDatabase,
+                generatedConfigDirectory: directory
+            )
+            guard report.completedSuccessfully else {
+                fputs("Couldn't update definitions: \(report.diagnosticMessage)\n", stderr)
+                return
+            }
+            print("Definitions updated.")
+            if let engineSocket {
+                _ = try? ClamdClient(socketPath: engineSocket).reload()
+            }
+        } catch {
+            fputs("Couldn't update definitions: \(error.localizedDescription)\n", stderr)
         }
     }
 

@@ -31,7 +31,6 @@ extension ScanBackend {
         switch self {
         case .engine: return "bolt.shield"
         case .clamscan: return "checkmark.shield"
-        case .clamdscan: return "server.rack"
         case .yara: return "doc.badge.gearshape"
         }
     }

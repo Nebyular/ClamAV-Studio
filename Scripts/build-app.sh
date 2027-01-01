@@ -98,6 +98,34 @@ cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 if [[ -f "$ROOT_DIR/Resources/Credits.rtf" ]]; then
   cp "$ROOT_DIR/Resources/Credits.rtf" "$RESOURCES_DIR/Credits.rtf"
 fi
+# The Shortcuts app reads the actions from this metadata. Xcode makes it for app
+# targets, but SwiftPM doesn't, so the app is built without them if it can't run.
+INTERMEDIATES="$(find "$ROOT_DIR/.build" -type d -ipath "*/$CONFIGURATION/$PRODUCT_NAME-p.build/Objects-normal/$ARCH" -print -quit 2>/dev/null || true)"
+if [[ -n "$INTERMEDIATES" ]] && xcrun -f appintentsmetadataprocessor >/dev/null 2>&1; then
+  METADATA_DIR="$(mktemp -d)"
+  find "$INTERMEDIATES" -name "*.swiftconstvalues" > "$METADATA_DIR/constvalues"
+  xcrun appintentsmetadataprocessor \
+    --output "$RESOURCES_DIR" \
+    --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun -f swiftc)")")")" \
+    --module-name "$PRODUCT_NAME" \
+    --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+    --xcode-version "$(xcodebuild -version | awk '/Build version/ { print $3 }')" \
+    --platform-family macOS \
+    --deployment-target 13.0 \
+    --target-triple "$ARCH-apple-macos13.0" \
+    --source-file-list "$INTERMEDIATES/$PRODUCT_NAME.SwiftFileList" \
+    --swift-const-vals-list "$METADATA_DIR/constvalues" \
+    --no-app-shortcuts-localization \
+    --app-shortcuts-app-name-override \
+    --force
+  rm -rf "$METADATA_DIR"
+fi
+if [[ ! -d "$RESOURCES_DIR/Metadata.appintents" ]]; then
+  echo "warning: built without Shortcuts actions" >&2
+fi
+
+cp "$ROOT_DIR/LICENSE" "$RESOURCES_DIR/LICENSE.txt"
+cp "$ROOT_DIR/NOTICE" "$RESOURCES_DIR/NOTICE.txt"
 printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
@@ -180,7 +208,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
   <key>NSSupportsSuddenTermination</key>
-  <true/>
+  <false/>
 </dict>
 </plist>
 PLIST

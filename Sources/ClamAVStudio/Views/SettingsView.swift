@@ -35,12 +35,23 @@ struct GeneralSettingsView: View {
                     set: { model.setAutomaticDefinitionUpdates($0) }
                 ))
             } footer: {
-                SettingsFooter("Definitions tell ClamAV what malware looks like. They update while ClamAV Studio is open.")
+                SettingsFooter("Definitions tell ClamAV what malware looks like. They update while ClamAV Studio is open, and before scans that run in the background.")
             }
 
-            // Advanced has this on the Scanning tab.
+            Section {
+                Toggle("Open at login", isOn: Binding(
+                    get: { model.opensAtLogin },
+                    set: { model.setOpensAtLogin($0) }
+                ))
+            } footer: {
+                SettingsFooter("ClamAV Studio waits in the menu bar without opening its window. New downloads and watched folders are only checked while it's open.")
+            }
+
+            // Advanced has these on the Scanning tab.
             if model.interfaceMode == .simple {
                 LargeFilesSettingsSection()
+                UnwantedAppsSettingsSection()
+                AllowedFilesSettingsSection()
             }
 
             Section("Full Disk Access") {
@@ -84,6 +95,7 @@ struct GeneralSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { model.refreshOpensAtLogin() }
     }
 }
 
@@ -122,7 +134,11 @@ struct ScanningSettingsView: View {
 
             LargeFilesSettingsSection()
 
+            UnwantedAppsSettingsSection()
+
             ExclusionsSettingsSection()
+
+            AllowedFilesSettingsSection()
         }
         .formStyle(.grouped)
     }
@@ -201,8 +217,6 @@ struct EngineSettingsView: View {
                 DisclosureGroup("Tool locations") {
                     PathSettingRow(title: "clamscan", placeholder: "Found automatically", detail: "Scans files", text: $model.scannerPath, chooseAction: model.chooseScannerExecutable)
                     PathSettingRow(title: "clamd", placeholder: "Found automatically", detail: "Runs the Fast Engine", text: $model.daemonPath, chooseAction: model.chooseDaemonExecutable)
-                    PathSettingRow(title: "clamdscan", placeholder: "Found automatically", detail: "Used by ClamAV Daemon", text: $model.daemonScannerPath, chooseAction: model.chooseDaemonScannerExecutable)
-                    PathSettingRow(title: "clamd.conf", placeholder: "Found automatically", detail: "Settings for ClamAV Daemon", text: $model.clamdConfigPath, chooseAction: model.chooseClamdConfiguration)
                     PathSettingRow(title: "freshclam", placeholder: "Found automatically", detail: "Updates definitions", text: $model.updaterPath, chooseAction: model.chooseUpdaterExecutable)
                     PathSettingRow(title: "Definitions", placeholder: "Found automatically", detail: "Definitions folder", text: $model.databasePath, chooseAction: model.chooseDatabaseDirectory)
                     PathSettingRow(title: "yara", placeholder: "Found automatically", detail: "Runs YARA rules", text: $model.yaraExecutablePath, chooseAction: model.chooseYaraExecutable)
@@ -227,6 +241,51 @@ struct EngineSettingsView: View {
 }
 
 // MARK: - Pieces
+
+private struct UnwantedAppsSettingsSection: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Section {
+            Toggle("Also look for unwanted apps", isOn: Binding(
+                get: { model.detectsUnwantedApps },
+                set: { model.setDetectsUnwantedApps($0) }
+            ))
+        } footer: {
+            SettingsFooter("Adware, coin miners and similar software that isn't quite malware. Harmless tools get reported more often with this on.")
+        }
+    }
+}
+
+/// Hidden until something has been always ignored.
+private struct AllowedFilesSettingsSection: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if !model.allowedFiles.isEmpty {
+            Section {
+                ForEach(model.allowedFiles) { file in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(URL(fileURLWithPath: file.path).lastPathComponent)
+                            Text("\(file.signature) · added \(file.addedAt.formatted(date: .abbreviated, time: .omitted))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .help(file.path)
+                        Spacer()
+                        Button("Stop Ignoring") { model.stopAlwaysIgnoring(file) }
+                            .controlSize(.small)
+                    }
+                }
+            } header: {
+                Text("Always ignored")
+            } footer: {
+                SettingsFooter("Scans leave these files alone wherever they are. If one changes, it's reported again.")
+            }
+        }
+    }
+}
 
 struct SettingsFooter: View {
     var text: String

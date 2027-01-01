@@ -11,7 +11,6 @@ struct DiagnosticsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         DiagnosticRow(title: "In use", value: model.effectiveBackend.displayName, systemImage: "checkmark.circle")
                         DiagnosticRow(title: "clamscan", value: model.installation.scanner?.path ?? "Not found", systemImage: "terminal")
-                        DiagnosticRow(title: "clamdscan", value: model.installation.daemonScanner?.path ?? "Not found", systemImage: "bolt.horizontal")
                         DiagnosticRow(title: "clamd", value: model.installation.daemon?.path ?? "Not found", systemImage: "server.rack")
                         if model.advancedOptionsEnabled {
                             DiagnosticRow(title: "YARA", value: model.installation.yara?.path ?? "Not found", systemImage: "doc.badge.gearshape")
@@ -31,54 +30,6 @@ struct DiagnosticsView: View {
                     .padding(.vertical, 4)
                 } label: {
                     Text("ClamAV tools")
-                }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 12) {
-                        DiagnosticRow(
-                            title: "Status",
-                            value: model.daemonReadiness.canScan ? "Ready" : "Not set up",
-                            detail: model.daemonReadiness.statusMessage,
-                            systemImage: model.daemonReadiness.canScan ? "checkmark.seal" : "exclamationmark.triangle"
-                        )
-                        DiagnosticRow(
-                            title: "clamd.conf",
-                            value: model.daemonReadiness.configurationState.displayName,
-                            detail: model.daemonReadiness.configurationPath?.path,
-                            systemImage: "doc.text"
-                        )
-                        if let limits = model.daemonReadiness.scanLimits {
-                            DiagnosticRow(
-                                title: "Scan limits",
-                                value: limits.summary,
-                                systemImage: "gauge.medium"
-                            )
-                        }
-                        if let sampleConfigurationPath = model.daemonReadiness.sampleConfigurationPath {
-                            DiagnosticRow(
-                                title: "Sample file",
-                                value: sampleConfigurationPath.path,
-                                systemImage: "doc.on.doc"
-                            )
-                        }
-                        if !model.daemonReadiness.diagnosticOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            DiagnosticRow(
-                                title: "Last check",
-                                value: model.daemonReadiness.diagnosticOutput.trimmingCharacters(in: .whitespacesAndNewlines),
-                                systemImage: "waveform.path.ecg"
-                            )
-                        }
-                        if !model.daemonSetupTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            DiagnosticRow(
-                                title: "Setup output",
-                                value: model.daemonSetupTranscript.trimmingCharacters(in: .whitespacesAndNewlines),
-                                systemImage: "wrench.and.screwdriver"
-                            )
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } label: {
-                    Text("ClamAV Daemon")
                 }
 
                 GroupBox {
@@ -113,35 +64,6 @@ struct DiagnosticsView: View {
                     .padding(.vertical, 4)
                 } label: {
                     Text("Definitions")
-                }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 12) {
-                        DiagnosticRow(
-                            title: "Load",
-                            value: model.systemMetrics.loadAverage.formatted(.number.precision(.fractionLength(2))),
-                            systemImage: "gauge.medium"
-                        )
-                        DiagnosticRow(
-                            title: "Memory",
-                            value: "\(model.systemMetrics.physicalMemoryGB.formatted(.number.precision(.fractionLength(1)))) GB",
-                            systemImage: "memorychip"
-                        )
-                        DiagnosticRow(
-                            title: "Disk free",
-                            value: "\(model.systemMetrics.diskFreeGB.formatted(.number.precision(.fractionLength(1)))) GB",
-                            detail: "\(model.systemMetrics.diskTotalGB.formatted(.number.precision(.fractionLength(1)))) GB total",
-                            systemImage: "internaldrive"
-                        )
-                        DiagnosticRow(
-                            title: "Uptime",
-                            value: "\(model.systemMetrics.uptimeHours.formatted(.number.precision(.fractionLength(1)))) hours",
-                            systemImage: "clock"
-                        )
-                    }
-                    .padding(.vertical, 4)
-                } label: {
-                    Text("This Mac")
                 }
 
                 GroupBox {
@@ -204,7 +126,7 @@ private struct DiagnosticRow: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 2) {
-                // Multi-line values (daemon output, transcripts) are shown in full.
+                // Multi-line values (command output) are shown in full.
                 Text(value)
                     .lineLimit(value.contains("\n") ? 12 : 1)
                     .truncationMode(.middle)

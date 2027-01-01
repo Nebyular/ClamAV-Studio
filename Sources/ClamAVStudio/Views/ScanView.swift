@@ -58,7 +58,7 @@ struct ScanView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .onChange(of: model.selectedBackend) { _ in
-                    model.selectedBackendDidChange()
+                    model.saveSettings()
                 }
             }
             optionText(model.selectedBackend.plainLanguageDetail)
@@ -66,38 +66,16 @@ struct ScanView: View {
             switch model.selectedBackend {
             case .engine:
                 EngineStatusRow()
-            case .clamdscan:
-                DaemonReadinessView()
             case .yara:
                 YaraReadinessView()
             case .clamscan:
                 EmptyView()
             }
 
-            if !model.availableProfiles.isEmpty {
-                HStack(spacing: 12) {
-                    Text(model.selectedBackend == .clamdscan ? "Method" : "Depth")
-                        .frame(width: 70, alignment: .leading)
-                    Picker("Depth", selection: $model.selectedProfile) {
-                        ForEach(model.availableProfiles) { profile in
-                            Text(profile.displayName(for: model.selectedBackend)).tag(profile)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onChange(of: model.selectedProfile) { _ in
-                        model.saveSettings()
-                    }
+            Toggle("Include subfolders", isOn: $model.recursiveScan)
+                .onChange(of: model.recursiveScan) { _ in
+                    model.saveSettings()
                 }
-                optionText("\(model.selectedProfile.plainLanguageSummary(for: model.selectedBackend)) \(model.selectedProfile.userCaution(for: model.selectedBackend))")
-            }
-
-            if model.selectedBackend != .clamdscan {
-                Toggle("Include subfolders", isOn: $model.recursiveScan)
-                    .onChange(of: model.recursiveScan) { _ in
-                        model.saveSettings()
-                    }
-            }
 
             Divider()
 

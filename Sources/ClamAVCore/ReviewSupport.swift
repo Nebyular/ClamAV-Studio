@@ -28,6 +28,8 @@ public enum ThreatReview {
                       fileExists(finding.filePath) else { continue }
                 result.append(finding)
             }
+            // Always ignoring a file also settles earlier detections in it.
+            decided.formUnion(report.allowedFindings.map(\.filePath))
             // A clean scan clears a file only when that exact file was the
             // target. A folder scan may have skipped it.
             if report.outcome == .noThreatsFound {

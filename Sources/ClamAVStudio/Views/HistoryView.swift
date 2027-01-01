@@ -201,9 +201,6 @@ private struct HistoryRow: View {
         }
         if model.interfaceMode == .advanced {
             parts.append(report.backend.displayName)
-            if !ScanProfile.available(for: report.backend).isEmpty {
-                parts.append(report.profile.displayName(for: report.backend))
-            }
             if let elapsed = report.summary.elapsedSeconds {
                 parts.append(Duration.seconds(elapsed).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)))
             }

@@ -19,10 +19,6 @@ struct ScannerReadError: Equatable {
     static func parse(_ raw: String, home: String) -> ScannerReadError? {
         let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let clamdscanPrefix = "ERROR: Can't access file "
-        if line.hasPrefix(clamdscanPrefix) {
-            return make(path: String(line.dropFirst(clamdscanPrefix.count)), message: "Can't access file", counted: true, home: home)
-        }
         let yaraPrefix = "error scanning ", yaraSuffix = ": could not open file"
         if line.hasPrefix(yaraPrefix), line.hasSuffix(yaraSuffix) {
             let path = String(line.dropFirst(yaraPrefix.count).dropLast(yaraSuffix.count))

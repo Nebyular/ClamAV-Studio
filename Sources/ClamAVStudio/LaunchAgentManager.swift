@@ -27,7 +27,6 @@ struct LaunchAgentManager {
         cliExecutable: URL,
         scannerExecutable: URL?,
         databasePath: URL?,
-        clamdConfigPath: URL?,
         yaraRulesPath: URL?,
         outputDirectory: URL,
         notifyOnCompletion: Bool,
@@ -48,7 +47,6 @@ struct LaunchAgentManager {
                 cliExecutable: cliExecutable,
                 scannerExecutable: scannerExecutable,
                 databasePath: databasePath,
-                clamdConfigPath: clamdConfigPath,
                 yaraRulesPath: yaraRulesPath,
                 outputDirectory: outputDirectory,
                 notifyOnCompletion: notifyOnCompletion,
@@ -130,7 +128,6 @@ struct LaunchAgentManager {
         cliExecutable: URL,
         scannerExecutable: URL?,
         databasePath: URL?,
-        clamdConfigPath: URL?,
         yaraRulesPath: URL?,
         outputDirectory: URL,
         notifyOnCompletion: Bool,
@@ -142,7 +139,6 @@ struct LaunchAgentManager {
             cliExecutable.path,
             "--target", schedule.targetPath,
             "--backend", schedule.backend.rawValue,
-            "--profile", schedule.profile.rawValue,
             "--recursive", schedule.recursive ? "true" : "false",
             "--schedule-id", schedule.id.uuidString,
             "--output-dir", outputDirectory.path,
@@ -159,10 +155,6 @@ struct LaunchAgentManager {
             arguments.append(contentsOf: ["--database", databasePath.path])
         }
 
-        if let clamdConfigPath, schedule.backend == .clamdscan {
-            arguments.append(contentsOf: ["--clamd-config", clamdConfigPath.path])
-        }
-
         if let yaraRulesPath, schedule.backend == .yara {
             arguments.append(contentsOf: ["--yara-rules", yaraRulesPath.path])
         }
@@ -173,6 +165,13 @@ struct LaunchAgentManager {
         arguments.append(contentsOf: ["--pause-on-battery", backgroundOptions.pauseOnBattery ? "true" : "false"])
         arguments.append(contentsOf: ["--size-limit", backgroundOptions.sizeLimit.rawValue])
         arguments.append(contentsOf: ["--warn-large-files", backgroundOptions.warnsAboutLargeFiles ? "true" : "false"])
+        arguments.append(contentsOf: ["--unwanted-apps", backgroundOptions.detectsUnwantedApps ? "true" : "false"])
+        if let allowedFiles = backgroundOptions.allowedFilesPath {
+            arguments.append(contentsOf: ["--always-ignored", allowedFiles])
+        }
+        if let updater = backgroundOptions.updaterPath, let directory = backgroundOptions.freshclamDirectory {
+            arguments.append(contentsOf: ["--updater", updater, "--freshclam-dir", directory])
+        }
         if let engineSocket = backgroundOptions.engineSocketPath {
             arguments.append(contentsOf: ["--engine-socket", engineSocket])
         }
@@ -251,4 +250,9 @@ struct BackgroundScanOptions: Equatable {
     var engineSocketPath: String?
     var sizeLimit = ScanSizeLimit.standard
     var warnsAboutLargeFiles = false
+    var detectsUnwantedApps = false
+    var allowedFilesPath: String?
+    /// Set when definitions should be updated before a scan. Nil leaves them alone.
+    var updaterPath: String?
+    var freshclamDirectory: String?
 }

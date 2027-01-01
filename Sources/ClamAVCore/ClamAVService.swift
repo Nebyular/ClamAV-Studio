@@ -14,14 +14,12 @@ public struct ClamAVService {
 
     public func detectInstallation(
         scannerOverride: URL? = nil,
-        daemonScannerOverride: URL? = nil,
         daemonOverride: URL? = nil,
         updaterOverride: URL? = nil,
         yaraOverride: URL? = nil,
         databaseOverride: URL? = nil
     ) async -> ClamAVInstallation {
         let scanner = executableOverride(scannerOverride) ?? firstExecutable(named: "clamscan")
-        let daemonScanner = executableOverride(daemonScannerOverride) ?? firstExecutable(named: "clamdscan")
         let daemon = executableOverride(daemonOverride) ?? firstExecutable(named: "clamd")
         let updater = executableOverride(updaterOverride) ?? firstExecutable(named: "freshclam")
         let yara = executableOverride(yaraOverride) ?? firstExecutable(named: "yara")
@@ -29,21 +27,17 @@ public struct ClamAVService {
 
         // The probes are independent, so run them side by side.
         async let scannerVersion = optionalVersion(for: scanner)
-        async let daemonVersion = optionalVersion(for: daemonScanner ?? daemon)
         async let yaraVersion = optionalVersion(for: yara)
         let detectedVersionDescription = await scannerVersion
-        let detectedDaemonVersionDescription = await daemonVersion
         let detectedYaraVersionDescription = await yaraVersion
 
         return ClamAVInstallation(
             scanner: scanner,
-            daemonScanner: daemonScanner,
             daemon: daemon,
             updater: updater,
             yara: yara,
             signatureDatabase: database,
             versionDescription: detectedVersionDescription,
-            daemonVersionDescription: detectedDaemonVersionDescription,
             yaraVersionDescription: detectedYaraVersionDescription
         )
     }
@@ -75,7 +69,6 @@ public struct ClamAVService {
     ) async -> [EngineUpdatePlan] {
         let managers = await detectPackageManagers()
         let installedExecutable = installation?.scanner
-            ?? installation?.daemonScanner
             ?? installation?.daemon
             ?? installation?.updater
         let applicableManagers = installedExecutable.map { executable in
@@ -88,8 +81,7 @@ public struct ClamAVService {
                 return EngineUpdatePlan(
                     packageManager: packageManager,
                     previewArguments: ["outdated", "clamav"],
-                    updateArguments: ["upgrade", "clamav"],
-                    serviceArguments: ["services", "restart", "clamav"]
+                    updateArguments: ["upgrade", "clamav"]
                 )
             case .macPorts:
                 return EngineUpdatePlan(
@@ -115,7 +107,6 @@ public struct ClamAVService {
 
     public func updateEngine(
         plan: EngineUpdatePlan,
-        restartService: Bool = false,
         outputHandler: @escaping @Sendable (String) -> Void
     ) async throws -> EngineUpdateReport {
         let startedAt = Date()
@@ -125,18 +116,6 @@ public struct ClamAVService {
         ) { line in
             outputHandler(line.text)
         }
-        var serviceResult: CommandResult?
-        if result.terminationStatus == 0,
-           restartService,
-           let serviceArguments = plan.serviceArguments {
-            outputHandler("Restarting the ClamAV background service...")
-            serviceResult = try await runner.runStreaming(
-                executable: plan.packageManager.executable,
-                arguments: serviceArguments
-            ) { line in
-                outputHandler(line.text)
-            }
-        }
         let endedAt = Date()
 
         return EngineUpdateReport(
@@ -144,9 +123,7 @@ public struct ClamAVService {
             endedAt: endedAt,
             plan: plan,
             terminationStatus: result.terminationStatus,
-            transcript: result.transcript,
-            serviceTerminationStatus: serviceResult?.terminationStatus,
-            serviceTranscript: serviceResult?.transcript
+            transcript: result.transcript
         )
     }
 
@@ -168,164 +145,6 @@ public struct ClamAVService {
         ) { line in
             outputHandler(line.text)
         }
-    }
-
-    public func configureDaemon(
-        daemonScanner: URL?,
-        daemon: URL?,
-        database: URL?,
-        configOverride: URL?
-    ) throws -> DaemonConfigurationReport {
-        guard let layoutExecutable = daemonScanner ?? daemon else {
-            throw ClamAVError.scannerUnavailable
-        }
-
-        let layout = clamdLayout(for: layoutExecutable)
-        let configuration = configOverride ?? layout.configuration
-        let sampleConfiguration = configOverride == nil ? layout.sampleConfiguration : nil
-        let databaseDirectory = existingDirectory(database) ?? firstDirectory(in: Self.databaseSearchPaths)
-        guard let databaseDirectory else {
-            throw ClamAVError.commandFailed("The malware definitions folder wasn't found.")
-        }
-
-        let state = clamdConfigurationState(
-            configuration: configuration,
-            sampleConfiguration: sampleConfiguration
-        )
-        let socketPath = fileManager.temporaryDirectory
-            .appendingPathComponent("clamav-studio-clamd.sock")
-
-        if state == .ready {
-            return DaemonConfigurationReport(
-                configurationPath: configuration,
-                databaseDirectory: databaseDirectory,
-                socketPath: socketPath,
-                wroteConfiguration: false,
-                transcript: "Using existing daemon configuration at \(configuration.path)."
-            )
-        }
-
-        try fileManager.createDirectory(
-            at: configuration.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-
-        var backupPath: URL?
-        if fileManager.fileExists(atPath: configuration.path) {
-            let backup = configuration
-                .deletingLastPathComponent()
-                .appendingPathComponent("\(configuration.lastPathComponent).backup-\(Int(Date().timeIntervalSince1970))")
-            try fileManager.copyItem(at: configuration, to: backup)
-            backupPath = backup
-        }
-
-        let certsDirectory = existingDirectory(
-            configuration.deletingLastPathComponent().appendingPathComponent("certs", isDirectory: true)
-        )
-        let generated = generatedClamdConfiguration(
-            databaseDirectory: databaseDirectory,
-            certsDirectory: certsDirectory,
-            socketPath: socketPath
-        )
-        try generated.write(to: configuration, atomically: true, encoding: .utf8)
-
-        var lines = [
-            "Wrote daemon configuration to \(configuration.path).",
-            "Signature database: \(databaseDirectory.path)",
-            "Daemon socket: \(socketPath.path)"
-        ]
-        if let backupPath {
-            lines.append("Backup: \(backupPath.path)")
-        }
-
-        return DaemonConfigurationReport(
-            configurationPath: configuration,
-            backupPath: backupPath,
-            databaseDirectory: databaseDirectory,
-            socketPath: socketPath,
-            wroteConfiguration: true,
-            transcript: lines.joined(separator: "\n")
-        )
-    }
-
-    public func restartDaemonService(
-        packageManager: PackageManagerInstallation,
-        outputHandler: @escaping @Sendable (String) -> Void
-    ) async throws -> CommandResult {
-        let arguments: [String]
-        switch packageManager.kind {
-        case .homebrew:
-            arguments = ["services", "restart", "clamav"]
-        case .macPorts:
-            throw ClamAVError.commandFailed("Automatic daemon service setup is currently available for Homebrew installs.")
-        }
-
-        return try await runner.runStreaming(
-            executable: packageManager.executable,
-            arguments: arguments
-        ) { line in
-            outputHandler(line.text)
-        }
-    }
-
-    public func scan(
-        target: URL,
-        options: ScanOptions,
-        scanner: URL,
-        backend: ScanBackend = .clamscan
-    ) async throws -> ScanReport {
-        try await scanStreaming(
-            target: target,
-            options: options,
-            scanner: scanner,
-            backend: backend
-        ) { _ in }
-    }
-
-    public func scanStreaming(
-        target: URL,
-        options: ScanOptions,
-        scanner: URL,
-        backend: ScanBackend = .clamscan,
-        progressHandler: @escaping @Sendable (ScanProgressEvent) -> Void
-    ) async throws -> ScanReport {
-        guard fileManager.isExecutableFile(atPath: scanner.path) else {
-            throw ClamAVError.scannerUnavailable
-        }
-
-        let startedAt = Date()
-        let progressState = LockedScanProgressState(progressHandler: progressHandler)
-        let result = try await runner.runStreaming(
-            executable: scanner,
-            arguments: options.arguments(target: target, backend: backend)
-        ) { line in
-            progressState.consume(line.text)
-        }
-        let endedAt = Date()
-        let transcript = result.transcript
-        let streamed = progressState.snapshot
-        let parsed = Self.parseClamscanTranscript(transcript)
-        let findings = (streamed.findings + parsed.findings).uniqued(by: \.rawLine)
-        var summary = streamed.summary.merging(parsed.summary)
-        var coverage = ScanCoverage()
-        let readErrors = Self.readErrors(in: transcript)
-        if !readErrors.isEmpty {
-            summary.totalErrors = coverage.record(readErrors, reportedErrors: summary.totalErrors)
-        }
-
-        return ScanReport(
-            target: target,
-            profile: options.profile,
-            backend: backend,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            terminationStatus: result.terminationStatus,
-            findings: findings,
-            summary: summary,
-            transcript: transcript,
-            transcriptWasTruncated: result.transcriptWasTruncated,
-            coverage: readErrors.isEmpty ? nil : coverage
-        )
     }
 
     public func scanYara(
@@ -366,7 +185,6 @@ public struct ClamAVService {
 
         return ScanReport(
             target: target,
-            profile: .deep,
             backend: .yara,
             startedAt: startedAt,
             endedAt: endedAt,
@@ -490,21 +308,6 @@ public struct ClamAVService {
         )
     }
 
-    public func reloadDaemonDefinitions(
-        daemonScanner: URL,
-        configPath: URL?
-    ) async throws -> CommandResult {
-        guard fileManager.isExecutableFile(atPath: daemonScanner.path) else {
-            throw ClamAVError.scannerUnavailable
-        }
-
-        var arguments = ["--stdout", "--reload"]
-        if let configPath {
-            arguments.append("--config-file=\(configPath.path)")
-        }
-        return try await runner.run(executable: daemonScanner, arguments: arguments)
-    }
-
     public func definitionReadiness(updater: URL?, database: URL?) -> DefinitionReadiness {
         let layout = updater.flatMap(freshclamLayout(for:))
         let databaseDirectory = existingDirectory(database) ?? firstDirectory(in: Self.databaseSearchPaths)
@@ -556,111 +359,6 @@ public struct ClamAVService {
             latestUpdateAt: latestUpdateAt,
             issues: issues
         )
-    }
-
-    public func daemonReadiness(
-        daemonScanner: URL?,
-        daemon _: URL?,
-        configOverride: URL?
-    ) async -> DaemonReadiness {
-        guard let daemonScanner else {
-            return DaemonReadiness(
-                configurationState: .unavailable,
-                statusMessage: "clamdscan wasn't found."
-            )
-        }
-
-        let layout = clamdLayout(for: daemonScanner)
-        let configuration = configOverride ?? layout.configuration
-        let sampleConfiguration = configOverride == nil ? layout.sampleConfiguration : nil
-        let configurationState = clamdConfigurationState(
-            configuration: configuration,
-            sampleConfiguration: sampleConfiguration
-        )
-
-        switch configurationState {
-        case .unavailable:
-            return DaemonReadiness(
-                configurationState: .unavailable,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                statusMessage: "ClamAV daemon tools were not detected."
-            )
-        case .missing:
-            return DaemonReadiness(
-                configurationState: .missing,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                statusMessage: "clamd.conf is missing. Use ClamAV mode or configure the daemon first."
-            )
-        case .sampleOnly:
-            return DaemonReadiness(
-                configurationState: .sampleOnly,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                statusMessage: "clamd.conf hasn't been created yet."
-            )
-        case .exampleTemplate:
-            return DaemonReadiness(
-                configurationState: .exampleTemplate,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                statusMessage: "clamd.conf still contains the Example directive."
-            )
-        case .ready:
-            break
-        }
-
-        let scanLimits = daemonScanLimits(at: configuration)
-        do {
-            let probeDirectory = fileManager.temporaryDirectory
-                .appendingPathComponent("ClamAV Studio", isDirectory: true)
-                .appendingPathComponent("DaemonProbe", isDirectory: true)
-            try fileManager.createDirectory(at: probeDirectory, withIntermediateDirectories: true)
-
-            let probe = probeDirectory.appendingPathComponent("\(UUID().uuidString).txt")
-            try "ClamAV Studio daemon readiness probe.\n".write(to: probe, atomically: true, encoding: .utf8)
-            defer { try? fileManager.removeItem(at: probe) }
-
-            var arguments = ["--stdout", "--fdpass"]
-            if fileManager.fileExists(atPath: configuration.path) {
-                arguments.append("--config-file=\(configuration.path)")
-            }
-            arguments.append(probe.path)
-
-            let result = try await runner.run(executable: daemonScanner, arguments: arguments)
-            if result.terminationStatus == 0 {
-                return DaemonReadiness(
-                    configurationState: .ready,
-                    configurationPath: configuration,
-                    sampleConfigurationPath: sampleConfiguration,
-                    canScan: true,
-                    statusMessage: "ClamAV daemon is ready.",
-                    diagnosticOutput: result.transcript,
-                    scanLimits: scanLimits
-                )
-            }
-
-            return DaemonReadiness(
-                configurationState: .ready,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                canScan: false,
-                statusMessage: ScanReport.diagnosticMessage(from: result.transcript),
-                diagnosticOutput: result.transcript,
-                scanLimits: scanLimits
-            )
-        } catch {
-            return DaemonReadiness(
-                configurationState: .ready,
-                configurationPath: configuration,
-                sampleConfigurationPath: sampleConfiguration,
-                canScan: false,
-                statusMessage: error.localizedDescription,
-                diagnosticOutput: error.localizedDescription,
-                scanLimits: scanLimits
-            )
-        }
     }
 
     public static func parseClamscanTranscript(_ transcript: String) -> (findings: [ThreatFinding], summary: ScanSummary) {
@@ -745,15 +443,6 @@ public struct ClamAVService {
         )
     }
 
-    private func clamdLayout(for executable: URL) -> ClamdLayout {
-        let clamavConfigDirectory = clamavConfigDirectory(for: executable)
-
-        return ClamdLayout(
-            configuration: clamavConfigDirectory.appendingPathComponent("clamd.conf"),
-            sampleConfiguration: clamavConfigDirectory.appendingPathComponent("clamd.conf.sample")
-        )
-    }
-
     private func clamavConfigDirectory(for executable: URL) -> URL {
         let executableDirectory = executable.deletingLastPathComponent()
         let prefix: URL
@@ -785,26 +474,6 @@ public struct ClamAVService {
         return .missing
     }
 
-    private func clamdConfigurationState(
-        configuration: URL?,
-        sampleConfiguration: URL?
-    ) -> DaemonConfigurationState {
-        guard let configuration else { return .unavailable }
-
-        if fileManager.fileExists(atPath: configuration.path) {
-            guard let contents = try? String(contentsOf: configuration, encoding: .utf8) else {
-                return .missing
-            }
-            return hasActiveExampleDirective(in: contents) ? .exampleTemplate : .ready
-        }
-
-        if let sampleConfiguration, fileManager.fileExists(atPath: sampleConfiguration.path) {
-            return .sampleOnly
-        }
-
-        return .missing
-    }
-
     private func hasActiveExampleDirective(in contents: String) -> Bool {
         contents
             .components(separatedBy: .newlines)
@@ -812,33 +481,6 @@ public struct ClamAVService {
                 let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed == "Example"
             }
-    }
-
-    private func daemonScanLimits(at configuration: URL) -> DaemonScanLimits? {
-        guard let contents = try? String(contentsOf: configuration, encoding: .utf8) else {
-            return nil
-        }
-
-        var values: [String: String] = [:]
-        for rawLine in contents.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            let parts = line.split(
-                maxSplits: 1,
-                whereSeparator: { $0.isWhitespace }
-            )
-            guard parts.count == 2 else { continue }
-            values[String(parts[0])] = String(parts[1])
-        }
-
-        return DaemonScanLimits(
-            maxFileSize: values["MaxFileSize"],
-            maxScanSize: values["MaxScanSize"],
-            maxRecursion: values["MaxRecursion"],
-            alertsWhenLimitsAreExceeded: values["AlertExceedsMax"].map {
-                ["yes", "true", "1"].contains($0.lowercased())
-            }
-        )
     }
 
     private func writeGeneratedFreshclamConfiguration(in directory: URL) throws -> URL {
@@ -852,32 +494,6 @@ public struct ClamAVService {
         let url = directory.appendingPathComponent("freshclam.conf")
         try configuration.write(to: url, atomically: true, encoding: .utf8)
         return url
-    }
-
-    private func generatedClamdConfiguration(
-        databaseDirectory: URL,
-        certsDirectory: URL?,
-        socketPath: URL
-    ) -> String {
-        var lines = [
-            "# Generated by ClamAV Studio.",
-            "# Safe local daemon config for clamdscan.",
-            "LogFile \(fileManager.temporaryDirectory.appendingPathComponent("clamav-studio-clamd.log").path)",
-            "LogTime yes",
-            "LogFileMaxSize 2M",
-            "LogRotate yes",
-            "DatabaseDirectory \(databaseDirectory.path)",
-            "LocalSocket \(socketPath.path)",
-            "FixStaleSocket yes",
-            "AlertExceedsMax yes"
-        ]
-
-        if let certsDirectory {
-            lines.insert("CVDCertsDirectory \(certsDirectory.path)", at: 7)
-        }
-
-        lines.append("")
-        return lines.joined(separator: "\n")
     }
 
     private func signatureDatabaseMetadata(in directory: URL) -> [(name: String, modifiedAt: Date?)] {
@@ -973,11 +589,6 @@ private struct FreshclamLayout {
     var certsDirectory: URL?
 }
 
-private struct ClamdLayout {
-    var configuration: URL
-    var sampleConfiguration: URL
-}
-
 public extension ClamAVService {
     static func parseFinding(from line: String) -> ThreatFinding? {
         guard line.hasSuffix(" FOUND") else { return nil }
@@ -1070,53 +681,6 @@ extension ClamAVService {
             summary.elapsedSeconds = value.doublePrefix
         default:
             break
-        }
-    }
-}
-
-private final class LockedScanProgressState: @unchecked Sendable {
-    private let lock = NSLock()
-    private let progressHandler: @Sendable (ScanProgressEvent) -> Void
-    private var summary = ScanSummary()
-    private var findings: [ThreatFinding] = []
-
-    init(progressHandler: @escaping @Sendable (ScanProgressEvent) -> Void) {
-        self.progressHandler = progressHandler
-    }
-
-    var snapshot: (findings: [ThreatFinding], summary: ScanSummary) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (findings, summary)
-    }
-
-    func consume(_ line: String) {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        progressHandler(.output(trimmed))
-
-        if let finding = ClamAVService.parseFinding(from: trimmed) {
-            lock.lock()
-            if !findings.contains(where: { $0.rawLine == finding.rawLine }) {
-                findings.append(finding)
-            }
-            lock.unlock()
-            progressHandler(.finding(finding))
-            return
-        }
-
-        if let scannedFile = ClamAVService.parseScannedFile(from: trimmed) {
-            progressHandler(.scannedFile(scannedFile))
-            return
-        }
-
-        if let (key, value) = ClamAVService.splitSummaryLine(trimmed) {
-            lock.lock()
-            ClamAVService.applySummaryValue(value, for: key, to: &summary)
-            let snapshot = summary
-            lock.unlock()
-            progressHandler(.summary(snapshot))
         }
     }
 }

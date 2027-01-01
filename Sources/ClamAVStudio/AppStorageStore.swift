@@ -32,6 +32,14 @@ struct AppStorageStore {
         )
     }
 
+    func allowedFilesURL() throws -> URL {
+        try supportDirectory().appendingPathComponent("always-ignored.json")
+    }
+
+    func fullScanResumeURL() throws -> URL {
+        try supportDirectory().appendingPathComponent("full-scan.resume")
+    }
+
     func deleteReport(id: UUID) throws {
         try ScanReportStore(directory: reportsDirectory()).remove(id: id)
     }

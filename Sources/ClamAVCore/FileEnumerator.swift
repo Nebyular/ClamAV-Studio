@@ -4,10 +4,13 @@ import Foundation
 public struct EnumeratedFile: Equatable, Sendable {
     public var path: String
     public var size: Int64
+    /// When macOS last saw the file change, in nanoseconds since 1970.
+    public var changedAt: Int64
 
-    public init(path: String, size: Int64) {
+    public init(path: String, size: Int64, changedAt: Int64 = 0) {
         self.path = path
         self.size = size
+        self.changedAt = changedAt
     }
 }
 
@@ -42,6 +45,8 @@ public struct ScanCoverage: Codable, Equatable, Sendable {
     /// could be read. Nil in reports saved before these were counted.
     public var accessDeniedCount: Int?
     public var missingCount: Int?
+    /// Files a resumed scan left out, because the stopped one had checked them.
+    public var alreadyCheckedCount: Int?
 
     public init(
         filesDiscovered: Int = 0,
@@ -253,7 +258,11 @@ public struct FileEnumerator: Sendable {
 
         coverage.filesDiscovered += 1
         coverage.bytesDiscovered += Int64(info.st_size)
-        emit(EnumeratedFile(path: path, size: Int64(info.st_size)))
+        emit(EnumeratedFile(
+            path: path,
+            size: Int64(info.st_size),
+            changedAt: Int64(info.st_ctimespec.tv_sec) * 1_000_000_000 + Int64(info.st_ctimespec.tv_nsec)
+        ))
     }
 
     func isExcluded(path: String, name: String, scope: ScanScope) -> Bool {

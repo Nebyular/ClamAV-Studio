@@ -9,6 +9,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     case history
     case quarantine
     case automation
+    case startup
 
     var id: String { rawValue }
 
@@ -24,6 +25,8 @@ enum SidebarItem: String, CaseIterable, Identifiable {
             return "Quarantine"
         case .automation:
             return "Automation"
+        case .startup:
+            return "Startup Items"
         }
     }
 
@@ -39,6 +42,8 @@ enum SidebarItem: String, CaseIterable, Identifiable {
             return "shippingbox"
         case .automation:
             return "calendar.badge.clock"
+        case .startup:
+            return "power"
         }
     }
 }
@@ -85,7 +90,6 @@ enum SetupStepKind: String, CaseIterable, Identifiable {
     case scanner
     case updater
     case definitions
-    case daemon
 
     var id: String { rawValue }
 }
@@ -137,7 +141,6 @@ struct SetupProgress: Equatable {
 struct EnvironmentSnapshot {
     var installation: ClamAVInstallation
     var definitionReadiness: DefinitionReadiness
-    var daemonReadiness: DaemonReadiness
     var packageManagers: [PackageManagerInstallation]
     var engineUpdatePlans: [EngineUpdatePlan]
 }
@@ -171,21 +174,20 @@ struct ActivityEntry: Identifiable, Equatable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    /// For Shortcuts, which can't be handed the model.
+    private(set) static weak var current: AppModel?
+
     @Published var selection: SidebarItem? = .overview
     @Published var workState: WorkState = .idle
     @Published var installation: ClamAVInstallation = .unknown
     @Published var definitionReadiness: DefinitionReadiness = .unknown
-    @Published var daemonReadiness: DaemonReadiness = .unknown
     @Published var packageManagers: [PackageManagerInstallation] = []
     @Published var engineUpdatePlans: [EngineUpdatePlan] = []
     @Published var selectedEnginePackageManager: PackageManagerKind?
-    @Published var selectedDaemonServicePackageManager: PackageManagerKind?
     @Published var enginePreviewTranscript = ""
     @Published var engineUpdateTranscript = ""
-    @Published var daemonSetupTranscript = ""
     @Published var setupTranscript = ""
     @Published var scanTarget: URL?
-    @Published var selectedProfile: ScanProfile = .balanced
     @Published var selectedBackend: ScanBackend = .clamscan
     @Published var interfaceMode: InterfaceMode
     @Published var recursiveScan = true
@@ -211,20 +213,18 @@ final class AppModel: ObservableObject {
     @Published var newScheduleIntervalMinutes = 1440
     @Published var folderWatchEnabled = false
     @Published var folderWatchStatus = "Off"
+    /// The folder Folder Watch looks after, whether it's on or not.
     @Published var watchedURL: URL?
     @Published var fullDiskAccessState: FullDiskAccessState = .unknown
     @Published var automaticDefinitionUpdatesEnabled: Bool
     @Published var persistenceStatus = "Storage ready."
     @Published var showsFirstRunAssistant: Bool
-    @Published var systemMetrics: SystemMetrics = .empty
     @Published var scannerPath: String
-    @Published var daemonScannerPath: String
     @Published var daemonPath: String
     @Published var yaraExecutablePath: String
     @Published var updaterPath: String
     @Published var databasePath: String
     @Published var yaraRulesPath: String
-    @Published var clamdConfigPath: String
 
     // Scan engine, presets and macOS behaviour
     @Published var operationError: String?
@@ -232,8 +232,16 @@ final class AppModel: ObservableObject {
     @Published var engineKeepAlive: EngineKeepAlive
     @Published var scanSizeLimit: ScanSizeLimit
     @Published var warnsAboutLargeFiles: Bool
+    @Published var detectsUnwantedApps: Bool
+    @Published var allowedFiles: [AllowedFile] = []
+    /// A Full Scan that was stopped and can carry on.
+    @Published var resumableFullScan: ScanResumePoint?
+    @Published var opensAtLogin = false
+    /// True once ClamAV has been looked for since launch.
+    @Published var hasCheckedInstallation = false
     /// The limit the Fast Engine runs with. Follows `scanSizeLimit` between scans.
     var engineSizeLimit: ScanSizeLimit
+    var engineDetectsUnwantedApps: Bool
     @Published var includeMediaLibraries: Bool
     @Published var skipCloudOnlyFiles: Bool
     @Published var userExclusions: [ExclusionRule]
@@ -273,10 +281,12 @@ final class AppModel: ObservableObject {
     let powerMonitor = PowerMonitor()
     var engineUpdateTask: Task<Void, Never>?
     var folderWatcher: FolderWatcher?
+    var activeResumePoint: ScanResumePoint?
+    var resumePointSaveTask: Task<Void, Never>?
     var folderWatchDebounceTask: Task<Void, Never>?
     var folderWatchHasPendingChanges = false
     var scheduleTimer: Timer?
-    var metricsTimer: Timer?
+    var watchTimer: Timer?
     var automaticAppUpdateCheckStarted = false
     var reportReloadInProgress = false
     var reportStateRevision = 0
@@ -302,18 +312,17 @@ final class AppModel: ObservableObject {
         appUpdateService = AppUpdateService()
         showsFirstRunAssistant = !defaults.bool(forKey: DefaultsKey.completedOnboarding)
         scannerPath = defaults.string(forKey: DefaultsKey.scannerPath) ?? ""
-        daemonScannerPath = defaults.string(forKey: DefaultsKey.daemonScannerPath) ?? ""
         daemonPath = defaults.string(forKey: DefaultsKey.daemonPath) ?? ""
         yaraExecutablePath = defaults.string(forKey: DefaultsKey.yaraExecutablePath) ?? ""
         updaterPath = defaults.string(forKey: DefaultsKey.updaterPath) ?? ""
         databasePath = defaults.string(forKey: DefaultsKey.databasePath) ?? ""
         yaraRulesPath = defaults.string(forKey: DefaultsKey.yaraRulesPath) ?? ""
-        clamdConfigPath = defaults.string(forKey: DefaultsKey.clamdConfigPath) ?? ""
-        if let backend = ScanBackend(rawValue: defaults.string(forKey: DefaultsKey.selectedBackend) ?? "") {
+        let savedBackend = defaults.string(forKey: DefaultsKey.selectedBackend) ?? ""
+        if let backend = ScanBackend(rawValue: savedBackend) {
             selectedBackend = backend
-        }
-        if let profile = ScanProfile(rawValue: defaults.string(forKey: DefaultsKey.selectedProfile) ?? "") {
-            selectedProfile = profile
+        } else if !savedBackend.isEmpty {
+            // ClamAV Daemon was removed in 0.3.
+            selectedBackend = .engine
         }
         if let savedRecursiveScan = defaults.object(forKey: DefaultsKey.recursiveScan) as? Bool {
             recursiveScan = savedRecursiveScan
@@ -336,6 +345,10 @@ final class AppModel: ObservableObject {
         scanSizeLimit = savedSizeLimit
         engineSizeLimit = savedSizeLimit
         warnsAboutLargeFiles = defaults.bool(forKey: DefaultsKey.warnsAboutLargeFiles)
+        let savedUnwantedApps = defaults.bool(forKey: DefaultsKey.detectsUnwantedApps)
+        detectsUnwantedApps = savedUnwantedApps
+        engineDetectsUnwantedApps = savedUnwantedApps
+        folderWatchEnabled = defaults.bool(forKey: DefaultsKey.folderWatchEnabled)
         includeMediaLibraries = defaults.bool(forKey: DefaultsKey.includeMediaLibraries)
         skipCloudOnlyFiles = defaults.object(forKey: DefaultsKey.skipCloudOnlyFiles) as? Bool ?? true
         pauseBackgroundScansOnBattery = defaults.object(forKey: DefaultsKey.pauseBackgroundScansOnBattery) as? Bool ?? true
@@ -358,12 +371,8 @@ final class AppModel: ObservableObject {
             }
             defaults.set(true, forKey: DefaultsKey.engineMigrationDone)
         }
-        if interfaceMode == .simple, selectedBackend == .yara || selectedBackend == .clamdscan {
+        if interfaceMode == .simple, selectedBackend == .yara {
             selectedBackend = .engine
-        }
-        let initialProfiles = ScanProfile.available(for: selectedBackend)
-        if let first = initialProfiles.first, !initialProfiles.contains(selectedProfile) {
-            selectedProfile = first
         }
         scanTarget = bookmarkStore.resolve(.scanTarget)
         if let databaseBookmark = bookmarkStore.resolve(.databaseDirectory) {
@@ -390,20 +399,35 @@ final class AppModel: ObservableObject {
         } catch {
             startupStorageWarnings.append("Couldn't load schedules: \(error.localizedDescription)")
         }
-        systemMetrics = SystemMetrics.current(fileManager: fileManager)
-
         configureNotifications()
         addActivity("ClamAV Studio opened.", level: .note)
         for warning in startupStorageWarnings {
             addActivity(warning, level: .warning)
             persistenceStatus = warning
         }
+        do {
+            allowedFiles = try AllowedFiles.load(from: storage.allowedFilesURL())
+        } catch {
+            addActivity("Couldn't load the files you always ignore: \(error.localizedDescription)", level: .warning)
+        }
+        watchedURL = bookmarkStore.resolve(.watchedFolder)
+        resumableFullScan = (try? storage.fullScanResumeURL()).flatMap { ScanResumePoint.load(from: $0) }
+        refreshOpensAtLogin()
+        Self.current = self
         startTimers()
         refreshLaunchAgentStatuses()
         reloadReports()
         checkFullDiskAccess()
         refreshQuarantineIntegrity()
         startVolumeObserver()
+        // Runs even if no window opens, such as at login or for a shortcut.
+        Task { @MainActor [weak self] in self?.startUp() }
+    }
+
+    private func startUp() {
+        guard ScheduledNotificationPayload(arguments: CommandLine.arguments) == nil else { return }
+        refreshInstallation()
+        checkForAppUpdatesOnLaunch()
     }
 
     var latestReport: ScanReport? {
@@ -455,16 +479,7 @@ final class AppModel: ObservableObject {
     }
 
     var setupSteps: [SetupStep] {
-        var steps = [
-            scannerSetupStep,
-            updaterSetupStep,
-            definitionsSetupStep
-        ]
-
-        if selectedBackend == .clamdscan, interfaceMode == .advanced {
-            steps.append(daemonSetupStep)
-        }
-        return steps
+        [scannerSetupStep, updaterSetupStep, definitionsSetupStep]
     }
 
     var setupProgress: SetupProgress {
@@ -488,10 +503,6 @@ final class AppModel: ObservableObject {
             return "Update Definitions"
         }
 
-        if interfaceMode == .advanced, selectedBackend == .clamdscan && !daemonReadiness.canScan {
-            return daemonSetupButtonTitle
-        }
-
         if installation.updater == nil {
             return "Choose Updater…"
         }
@@ -509,10 +520,6 @@ final class AppModel: ObservableObject {
 
     var visibleBackends: [ScanBackend] {
         advancedOptionsEnabled ? ScanBackend.allCases : [.engine, .clamscan]
-    }
-
-    var availableProfiles: [ScanProfile] {
-        ScanProfile.available(for: selectedBackend)
     }
 
     var effectiveBackend: ScanBackend {
@@ -550,19 +557,6 @@ final class AppModel: ObservableObject {
             return "Definitions haven't been updated"
         }
         return "Definitions updated \(definitionLastUpdatedText)"
-    }
-
-    var menuBarNeedsDefinitionAttention: Bool {
-        switch definitionFreshness {
-        case .current:
-            return false
-        case .aging, .stale, .unknown, .unavailable:
-            return true
-        }
-    }
-
-    var menuBarAccessibilityLabel: String {
-        "ClamAV Studio. \(definitionReadiness.statusMessage)."
     }
 
     var nextScheduledScan: Date? {
@@ -611,19 +605,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func selectedBackendDidChange() {
-        if let first = availableProfiles.first, !availableProfiles.contains(selectedProfile) {
-            selectedProfile = first
-        }
-        saveSettings()
-    }
-
     var selectedBackendCanScan: Bool {
         switch resolvedBackend(selectedBackend) {
         case .clamscan, .engine:
             return definitionReadiness.canScanWithClamAV
-        case .clamdscan:
-            return definitionReadiness.canScanWithClamAV && daemonReadiness.canScan
         case .yara:
             return yaraRulesAreConfigured
         }
@@ -631,35 +616,6 @@ final class AppModel: ObservableObject {
 
     var canInstallClamAV: Bool {
         !installation.canScan && preferredInstallManager != nil
-    }
-
-    var daemonSetupServiceManagers: [PackageManagerInstallation] {
-        packageManagers.filter { $0.kind == .homebrew }
-    }
-
-    var selectedDaemonServiceManager: PackageManagerInstallation? {
-        let selectedKind = selectedDaemonServicePackageManager ?? daemonSetupServiceManagers.first?.kind
-        return daemonSetupServiceManagers.first { $0.kind == selectedKind }
-    }
-
-    var daemonSetupPrerequisitesAvailable: Bool {
-        (installation.daemonScanner != nil || installation.daemon != nil) &&
-            (definitionReadiness.databaseDirectory != nil || installation.signatureDatabase != nil)
-    }
-
-    var canRunDaemonSetup: Bool {
-        !workState.isBusy && daemonSetupPrerequisitesAvailable
-    }
-
-    var daemonSetupButtonTitle: String {
-        switch daemonReadiness.configurationState {
-        case .ready:
-            return "Start Daemon"
-        case .unavailable:
-            return "Set Up"
-        case .missing, .sampleOnly, .exampleTemplate:
-            return "Set Up Daemon"
-        }
     }
 
     func refreshInstallation() {
@@ -671,7 +627,7 @@ final class AppModel: ObservableObject {
             applyEnvironment(detected)
 
             if detected.installation.canScan {
-                let path = detected.installation.executable(for: effectiveBackend)?.path ?? detected.installation.scanner?.path ?? detected.installation.daemonScanner?.path ?? detected.installation.yara?.path ?? "unknown path"
+                let path = detected.installation.executable(for: effectiveBackend)?.path ?? detected.installation.scanner?.path ?? detected.installation.yara?.path ?? "unknown path"
                 addActivity("Found ClamAV at \(path).", level: .success)
             } else {
                 addActivity("ClamAV wasn't found.", level: .warning)
@@ -691,8 +647,9 @@ final class AppModel: ObservableObject {
                     self?.selection = .quarantine
                 case .settings:
                     SettingsOpener.open()
+                    return
                 }
-                NSApp.activate(ignoringOtherApps: true)
+                AppWindows.shared.showMain()
             }
         }
         refreshNotificationSettings()
@@ -704,10 +661,6 @@ final class AppModel: ObservableObject {
 
     func chooseScannerExecutable() {
         chooseExecutable(title: "Choose clamscan", keyPath: \.scannerPath)
-    }
-
-    func chooseDaemonScannerExecutable() {
-        chooseExecutable(title: "Choose clamdscan", keyPath: \.daemonScannerPath)
     }
 
     func chooseDaemonExecutable() {
@@ -760,30 +713,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func chooseClamdConfiguration() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose clamd Configuration"
-        panel.prompt = "Choose"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        clamdConfigPath = url.path
-        saveSettings()
-        refreshInstallation()
-    }
-
     func resetClamAVPaths() {
         scannerPath = ""
-        daemonScannerPath = ""
         daemonPath = ""
         yaraExecutablePath = ""
         updaterPath = ""
         databasePath = ""
         yaraRulesPath = ""
-        clamdConfigPath = ""
         bookmarkStore.clear(.databaseDirectory)
         bookmarkStore.clear(.yaraRulesDirectory)
         saveSettings()
@@ -792,15 +728,13 @@ final class AppModel: ObservableObject {
 
     func saveSettings() {
         defaults.set(scannerPath, forKey: DefaultsKey.scannerPath)
-        defaults.set(daemonScannerPath, forKey: DefaultsKey.daemonScannerPath)
         defaults.set(daemonPath, forKey: DefaultsKey.daemonPath)
         defaults.set(yaraExecutablePath, forKey: DefaultsKey.yaraExecutablePath)
         defaults.set(updaterPath, forKey: DefaultsKey.updaterPath)
         defaults.set(databasePath, forKey: DefaultsKey.databasePath)
         defaults.set(yaraRulesPath, forKey: DefaultsKey.yaraRulesPath)
-        defaults.set(clamdConfigPath, forKey: DefaultsKey.clamdConfigPath)
         defaults.set(selectedBackend.rawValue, forKey: DefaultsKey.selectedBackend)
-        defaults.set(selectedProfile.rawValue, forKey: DefaultsKey.selectedProfile)
+        defaults.set(detectsUnwantedApps, forKey: DefaultsKey.detectsUnwantedApps)
         defaults.set(recursiveScan, forKey: DefaultsKey.recursiveScan)
         defaults.set(advancedOptionsEnabled, forKey: DefaultsKey.advancedOptionsEnabled)
         defaults.set(interfaceMode.rawValue, forKey: DefaultsKey.interfaceMode)
@@ -827,7 +761,7 @@ final class AppModel: ObservableObject {
         guard interfaceMode != mode else { return }
         interfaceMode = mode
         if mode == .simple {
-            if selectedBackend == .yara || selectedBackend == .clamdscan {
+            if selectedBackend == .yara {
                 selectedBackend = .engine
             }
             if selection == .automation || selection == .scan {
@@ -836,12 +770,6 @@ final class AppModel: ObservableObject {
         }
         saveSettings()
         addActivity("Switched to \(mode.displayName).", level: .note)
-    }
-
-    func useClamAVMode() {
-        selectedBackend = .engine
-        saveSettings()
-        addActivity("Switched to the Fast Engine.", level: .note)
     }
 
     func runSetupAssistant() {
@@ -858,11 +786,6 @@ final class AppModel: ObservableObject {
 
         if !definitionReadiness.canScanWithClamAV {
             updateDefinitions()
-            return
-        }
-
-        if interfaceMode == .advanced, selectedBackend == .clamdscan && !daemonReadiness.canScan {
-            setupDaemon()
             return
         }
 
@@ -1114,7 +1037,6 @@ final class AppModel: ObservableObject {
         }
 
         workState = .updating
-        defaults.set(Date(), forKey: DefaultsKey.lastDefinitionUpdateCheckAt)
         addActivity("Updating definitions (\(source)).", level: .note)
         notify(
             event: .definitionUpdate,
@@ -1127,6 +1049,7 @@ final class AppModel: ObservableObject {
 
         do {
             generatedConfigDirectory = try storage.freshclamDirectory()
+            DefinitionCheckStamp(directory: generatedConfigDirectory).record()
         } catch {
             workState = .idle
             fail("Couldn't prepare the definition update: \(error.localizedDescription)")
@@ -1173,23 +1096,6 @@ final class AppModel: ObservableObject {
                         )
                     }
 
-                    if daemonReadiness.canScan,
-                       let daemonScanner = installation.daemonScanner {
-                        do {
-                            let reload = try await service.reloadDaemonDefinitions(
-                                daemonScanner: daemonScanner,
-                                configPath: url(from: clamdConfigPath) ?? daemonReadiness.configurationPath
-                            )
-                            if reload.terminationStatus == 0 {
-                                addActivity("ClamAV Daemon is using the new definitions.", level: .success)
-                            } else {
-                                addActivity("Definitions updated, but clamd didn't load them: \(reload.transcript)", level: .warning)
-                            }
-                        } catch {
-                            addActivity("Definitions updated, but the daemon reload check failed: \(error.localizedDescription)", level: .warning)
-                        }
-                    }
-
                     await reloadManagedEngineDefinitions()
                     let detected = await detectEnvironment()
                     applyEnvironment(detected)
@@ -1209,102 +1115,6 @@ final class AppModel: ObservableObject {
                 notify(
                     event: .failure,
                     title: "Definitions couldn't be updated",
-                    body: error.localizedDescription,
-                    route: .settings
-                )
-            }
-        }
-    }
-
-    func setupDaemon() {
-        guard !workState.isBusy else { return }
-        guard installation.daemonScanner != nil || installation.daemon != nil else {
-            fail("Couldn't find clamd and clamdscan.")
-            return
-        }
-        guard definitionReadiness.databaseDirectory != nil || installation.signatureDatabase != nil else {
-            fail("Update definitions before setting up the daemon.")
-            return
-        }
-
-        let serviceManager = selectedDaemonServiceManager
-        let serviceDetail = serviceManager.map { "\($0.kind.displayName) will start it in the background." }
-            ?? "Homebrew wasn't found, so you'll need to start clamd yourself."
-        guard confirm(
-            title: "\(daemonSetupButtonTitle)?",
-            button: "Set Up",
-            message: "ClamAV Studio will create a clamd settings file on this Mac. \(serviceDetail)"
-        ) else {
-            return
-        }
-
-        workState = .configuring
-        daemonSetupTranscript = "Daemon setup started.\n"
-        addActivity("Setting up ClamAV Daemon.", level: .note)
-
-        Task {
-            do {
-                let configurationReport = try service.configureDaemon(
-                    daemonScanner: installation.daemonScanner,
-                    daemon: installation.daemon,
-                    database: definitionReadiness.databaseDirectory ?? installation.signatureDatabase,
-                    configOverride: url(from: clamdConfigPath)
-                )
-
-                clamdConfigPath = configurationReport.configurationPath.path
-                saveSettings()
-                daemonSetupTranscript += configurationReport.transcript + "\n"
-
-                if let serviceManager {
-                    let command = "\(serviceManager.executable.path) services restart clamav"
-                    daemonSetupTranscript += "\nService command:\n\(command)\n"
-                    let result = try await service.restartDaemonService(
-                        packageManager: serviceManager
-                    ) { line in
-                        Task { @MainActor in
-                            self.daemonSetupTranscript += "\(line)\n"
-                        }
-                    }
-
-                    guard result.terminationStatus == 0 else {
-                        workState = .failed("clamd couldn't be restarted.")
-                        addActivity("Restarting clamd failed with exit code \(result.terminationStatus): \(result.transcript)", level: .failure)
-                        notify(
-                            event: .failure,
-                            title: "ClamAV Daemon couldn't be set up",
-                            body: "Restarting clamd returned exit code \(result.terminationStatus).",
-                            route: .settings
-                        )
-                        return
-                    }
-                } else {
-                    addActivity("The clamd settings file is ready, but you'll need to start clamd yourself.", level: .warning)
-                }
-
-                daemonSetupTranscript += "\nChecking daemon readiness...\n"
-                let detected = await detectEnvironmentWithDaemonRetry()
-                applyEnvironment(detected)
-
-                if detected.daemonReadiness.canScan {
-                    selectedBackend = .clamdscan
-                    saveSettings()
-                    addActivity("ClamAV Daemon is ready.", level: .success)
-                    notify(
-                        event: .engineUpdate,
-                        title: "ClamAV Daemon is ready",
-                        body: "You can now choose it on the Scan page.",
-                        route: .settings
-                    )
-                } else {
-                    workState = .failed(detected.daemonReadiness.statusMessage)
-                    addActivity("ClamAV Daemon isn't ready yet: \(detected.daemonReadiness.statusMessage)", level: .warning)
-                }
-            } catch {
-                workState = .idle
-                fail("Couldn't set up ClamAV Daemon: \(error.localizedDescription)")
-                notify(
-                    event: .failure,
-                    title: "ClamAV Daemon couldn't be set up",
                     body: error.localizedDescription,
                     route: .settings
                 )
@@ -1397,8 +1207,7 @@ final class AppModel: ObservableObject {
                     )
                 } else {
                     report = try await service.updateEngine(
-                        plan: plan,
-                        restartService: daemonReadiness.canScan
+                        plan: plan
                     ) { line in
                         Task { @MainActor in
                             self.engineUpdateTranscript += "\(line)\n"
@@ -1416,17 +1225,14 @@ final class AppModel: ObservableObject {
                         body: "Finished in \(durationText(report.endedAt.timeIntervalSince(report.startedAt))).",
                         route: .settings
                     )
-                    let detected = await detectEnvironmentWithDaemonRetry()
+                    let detected = await detectEnvironment()
                     applyEnvironment(detected)
                 } else {
                     addActivity("The ClamAV update failed with exit code \(report.terminationStatus).", level: .failure)
-                    let detail = report.serviceTerminationStatus.map {
-                        "The engine updated, but restarting the daemon failed with exit code \($0)."
-                    } ?? "Exit code \(report.terminationStatus)."
                     notify(
                         event: .failure,
                         title: "ClamAV couldn't be updated",
-                        body: detail,
+                        body: "Exit code \(report.terminationStatus).",
                         route: .settings
                     )
                 }
@@ -1496,20 +1302,27 @@ final class AppModel: ObservableObject {
     func ignoreFinding(_ finding: ThreatFinding) {
         guard !finding.isIgnored else { return }
 
-        let sourceName = URL(fileURLWithPath: finding.filePath).lastPathComponent
-        guard confirm(
-            title: "Ignore this threat?",
-            button: "Ignore",
-            message: "\(sourceName) will stay where it is. Later scans can still find it."
-        ) else {
-            return
+        let alert = NSAlert()
+        alert.messageText = "Ignore this threat?"
+        alert.informativeText = "\(URL(fileURLWithPath: finding.filePath).lastPathComponent) will stay where it is.\n\nIf you ignore it once, the next scan can find it again. If you always ignore it, scans leave this exact file alone unless its contents change."
+        alert.addButton(withTitle: "Ignore Once")
+        alert.addButton(withTitle: "Always Ignore")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            updateIgnoredState(for: finding, ignoredAt: Date())
+        case .alertSecondButtonReturn:
+            alwaysIgnore(finding)
+        default:
+            break
         }
-
-        updateIgnoredState(for: finding, ignoredAt: Date())
     }
 
     func reviewFindingAgain(_ finding: ThreatFinding) {
         guard finding.isIgnored else { return }
+        for file in allowedFiles where file.path == finding.filePath && file.signature == finding.signature {
+            stopAlwaysIgnoring(file)
+        }
         updateIgnoredState(for: finding, ignoredAt: nil)
     }
 
@@ -1632,7 +1445,7 @@ final class AppModel: ObservableObject {
 
     var scannerSetupStep: SetupStep {
         if installation.canScan {
-            let path = installation.scanner?.path ?? installation.daemonScanner?.path ?? "Detected"
+            let path = installation.scanner?.path ?? installation.daemon?.path ?? "Detected"
             return SetupStep(
                 id: .scanner,
                 title: "Scanner",
@@ -1713,32 +1526,9 @@ final class AppModel: ObservableObject {
         )
     }
 
-    var daemonSetupStep: SetupStep {
-        if daemonReadiness.canScan {
-            return SetupStep(
-                id: .daemon,
-                title: "Daemon",
-                detail: daemonReadiness.configurationPath?.path ?? "ClamAV Daemon is ready.",
-                state: .complete,
-                actionTitle: nil,
-                systemImage: "server.rack"
-            )
-        }
-
-        return SetupStep(
-            id: .daemon,
-            title: "Daemon",
-            detail: daemonReadiness.statusMessage,
-            state: daemonSetupPrerequisitesAvailable ? .actionNeeded : .blocked,
-            actionTitle: daemonSetupPrerequisitesAvailable ? daemonSetupButtonTitle : nil,
-            systemImage: "server.rack"
-        )
-    }
-
     func detectEnvironment() async -> EnvironmentSnapshot {
         let detectedInstallation = await service.detectInstallation(
             scannerOverride: url(from: scannerPath),
-            daemonScannerOverride: url(from: daemonScannerPath),
             daemonOverride: url(from: daemonPath),
             updaterOverride: url(from: updaterPath),
             yaraOverride: url(from: yaraExecutablePath),
@@ -1750,50 +1540,24 @@ final class AppModel: ObservableObject {
             updater: detectedInstallation.updater,
             database: detectedInstallation.signatureDatabase
         )
-        let daemonReadiness = await service.daemonReadiness(
-            daemonScanner: detectedInstallation.daemonScanner,
-            daemon: detectedInstallation.daemon,
-            configOverride: url(from: clamdConfigPath)
-        )
-
         return EnvironmentSnapshot(
             installation: detectedInstallation,
             definitionReadiness: readiness,
-            daemonReadiness: daemonReadiness,
             packageManagers: managers,
             engineUpdatePlans: plans
         )
     }
 
-    func detectEnvironmentWithDaemonRetry() async -> EnvironmentSnapshot {
-        var snapshot = await detectEnvironment()
-
-        for _ in 0..<5 where !snapshot.daemonReadiness.canScan && snapshot.daemonReadiness.configurationState == .ready {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            snapshot = await detectEnvironment()
-            if snapshot.daemonReadiness.canScan {
-                break
-            }
-        }
-
-        return snapshot
-    }
-
     func applyEnvironment(_ snapshot: EnvironmentSnapshot) {
         installation = snapshot.installation
+        hasCheckedInstallation = true
         definitionReadiness = snapshot.definitionReadiness
-        daemonReadiness = snapshot.daemonReadiness
         packageManagers = snapshot.packageManagers
         engineUpdatePlans = snapshot.engineUpdatePlans
         if !snapshot.engineUpdatePlans.contains(where: {
             $0.packageManager.kind == selectedEnginePackageManager
         }) {
             selectedEnginePackageManager = snapshot.engineUpdatePlans.first?.packageManager.kind
-        }
-        if !daemonSetupServiceManagers.contains(where: {
-            $0.kind == selectedDaemonServicePackageManager
-        }) {
-            selectedDaemonServicePackageManager = daemonSetupServiceManagers.first?.kind
         }
         if scanTask == nil {
             workState = .idle
@@ -1803,6 +1567,9 @@ final class AppModel: ObservableObject {
         // Needs ClamAV to have been found, so this can't run at launch.
         if downloadsGuardEnabled, downloadsWatchers.isEmpty {
             startDownloadsGuard()
+        }
+        if folderWatchEnabled, folderWatcher == nil {
+            startFolderWatch()
         }
     }
 
@@ -2108,9 +1875,9 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let lastCheck = defaults.object(forKey: DefaultsKey.lastDefinitionUpdateCheckAt) as? Date
-        let checkIsDue = lastCheck.map { Date().timeIntervalSince($0) >= 24 * 60 * 60 } ?? true
-        guard checkIsDue else { return }
+        // Background scans update definitions too, so both use the same record.
+        guard let directory = try? storage.freshclamDirectory(),
+              DefinitionCheckStamp(directory: directory).isDue() else { return }
         updateDefinitions(source: "Automatic")
     }
 
@@ -2239,11 +2006,6 @@ final class AppModel: ObservableObject {
             return definitionReadiness.canScanWithClamAV ? nil : "Malware definitions aren't ready. Update them first."
         case .clamscan:
             return definitionReadiness.canScanWithClamAV ? nil : "Malware definitions aren't ready. Update them first."
-        case .clamdscan:
-            if !definitionReadiness.canScanWithClamAV {
-                return "Malware definitions aren't ready. Update them first."
-            }
-            return daemonReadiness.canScan ? nil : "ClamAV Daemon isn't ready. \(daemonReadiness.statusMessage)"
         case .yara:
             if !advancedOptionsEnabled {
                 return "Switch to Advanced to scan with YARA."
@@ -2258,47 +2020,6 @@ final class AppModel: ObservableObject {
                 return error.localizedDescription
             }
         }
-    }
-
-    nonisolated static func estimatedFileCount(for target: URL, recursive: Bool) -> Int? {
-        let fileManager = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: target.path, isDirectory: &isDirectory) else {
-            return nil
-        }
-
-        if !isDirectory.boolValue {
-            return 1
-        }
-
-        // Counting is only a progress hint. Bound the preflight walk so a very
-        // large tree starts scanning instead of spending minutes on an exact count.
-        let inspectionLimit = 50_000
-        let options: FileManager.DirectoryEnumerationOptions = recursive
-            ? [.skipsHiddenFiles]
-            : [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
-        guard let enumerator = fileManager.enumerator(
-            at: target,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: options
-        ) else {
-            return nil
-        }
-
-        var count = 0
-        var inspectedItemCount = 0
-        for case let url as URL in enumerator {
-            inspectedItemCount += 1
-            if Task.isCancelled || inspectedItemCount > inspectionLimit {
-                return nil
-            }
-            let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
-            if values?.isRegularFile == true {
-                count += 1
-            }
-        }
-
-        return count
     }
 
     func cliExecutableURL() -> URL? {
@@ -2343,6 +2064,9 @@ enum DefaultsKey {
     static let engineKeepAlive = "engineKeepAlive"
     static let scanSizeLimit = "scanSizeLimit"
     static let warnsAboutLargeFiles = "warnsAboutLargeFiles"
+    static let detectsUnwantedApps = "detectsUnwantedApps"
+    static let folderWatchEnabled = "folderWatchEnabled"
+    static let offeredOpenAtLogin = "offeredOpenAtLogin"
     static let includeMediaLibraries = "includeMediaLibraries"
     static let skipCloudOnlyFiles = "skipCloudOnlyFiles"
     static let userExclusions = "userExclusions"
@@ -2352,19 +2076,15 @@ enum DefaultsKey {
     static let externalDrivePromptEnabled = "externalDrivePromptEnabled"
     static let engineMigrationDone = "engineMigrationDone"
     static let scannerPath = "scannerPath"
-    static let daemonScannerPath = "daemonScannerPath"
     static let daemonPath = "daemonPath"
     static let yaraExecutablePath = "yaraExecutablePath"
     static let updaterPath = "updaterPath"
     static let databasePath = "databasePath"
     static let yaraRulesPath = "yaraRulesPath"
-    static let clamdConfigPath = "clamdConfigPath"
     static let selectedBackend = "selectedBackend"
-    static let selectedProfile = "selectedProfile"
     static let recursiveScan = "recursiveScan"
     static let advancedOptionsEnabled = "advancedOptionsEnabled"
     static let automaticDefinitionUpdatesEnabled = "automaticDefinitionUpdatesEnabled"
-    static let lastDefinitionUpdateCheckAt = "lastDefinitionUpdateCheckAt"
     static let lastAppUpdateCheckAt = "lastAppUpdateCheckAt"
     static let appUpdateRemindAfter = "appUpdateRemindAfter"
     static let skippedAppUpdateVersion = "skippedAppUpdateVersion"

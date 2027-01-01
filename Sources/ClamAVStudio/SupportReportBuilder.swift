@@ -15,7 +15,6 @@ enum SupportReportBuilder {
         ClamAV Studio Scan Report
         Target: \(report.target.path)
         Backend: \(report.backend.displayName)
-        Profile: \(report.profile.displayName(for: report.backend))
         Started: \(report.startedAt.formatted(date: .abbreviated, time: .standard))
         Finished: \(report.endedAt.formatted(date: .abbreviated, time: .standard))
         Result: \(report.outcome.displayName)
@@ -91,16 +90,15 @@ enum SupportReportBuilder {
 
         section("Backends")
         row("Selected backend", model.selectedBackend.displayName)
-        row("Selected profile", model.selectedProfile.displayName(for: model.selectedBackend))
+        row("Unwanted apps", model.detectsUnwantedApps ? "On" : "Off")
+        row("Size limit", model.scanSizeLimit.displayName)
         row("Recursive folder scans", model.recursiveScan ? "On" : "Off")
         row("Advanced options", model.advancedOptionsEnabled ? "On" : "Off")
         row("clamscan", path(model.installation.scanner))
-        row("clamdscan", path(model.installation.daemonScanner))
         row("clamd", path(model.installation.daemon))
         row("freshclam", path(model.installation.updater))
         row("YARA", path(model.installation.yara))
         row("ClamAV version", model.installation.versionDescription)
-        row("Daemon version", model.installation.daemonVersionDescription)
         row("YARA version", model.installation.yaraVersionDescription)
 
         section("Definitions")
@@ -126,27 +124,6 @@ enum SupportReportBuilder {
                 : model.definitionReadiness.issues.joined(separator: "; ")
         )
 
-        section("Daemon")
-        row("Readiness", model.daemonReadiness.canScan ? "Ready" : "Needs setup")
-        row("Status", model.daemonReadiness.statusMessage)
-        row("Configuration", model.daemonReadiness.configurationState.displayName)
-        row("Configuration path", path(model.daemonReadiness.configurationPath))
-        row("Sample configuration", path(model.daemonReadiness.sampleConfigurationPath))
-        row("Scan limits", model.daemonReadiness.scanLimits?.summary)
-        row(
-            "Diagnostic output",
-            model.daemonReadiness.diagnosticOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-
-        section("System")
-        row("Load average", model.systemMetrics.loadAverage.formatted(.number.precision(.fractionLength(2))))
-        row("Memory", "\(model.systemMetrics.physicalMemoryGB.formatted(.number.precision(.fractionLength(1)))) GB")
-        row(
-            "Disk free",
-            "\(model.systemMetrics.diskFreeGB.formatted(.number.precision(.fractionLength(1)))) GB of \(model.systemMetrics.diskTotalGB.formatted(.number.precision(.fractionLength(1)))) GB"
-        )
-        row("Uptime", duration(model.systemMetrics.uptimeHours * 3600))
-
         section("Package Managers")
         if model.packageManagers.isEmpty {
             row("Detected", "None")
@@ -158,11 +135,9 @@ enum SupportReportBuilder {
 
         section("Saved Overrides")
         row("Scanner override", model.scannerPath)
-        row("Daemon scan override", model.daemonScannerPath)
-        row("Daemon override", model.daemonPath)
+        row("clamd override", model.daemonPath)
         row("Updater override", model.updaterPath)
         row("Definitions override", model.databasePath)
-        row("Daemon config override", model.clamdConfigPath)
         row("YARA app override", model.yaraExecutablePath)
         row("YARA rules", model.yaraRulesPath)
 
@@ -174,6 +149,8 @@ enum SupportReportBuilder {
         row("Scan target", model.scanTarget?.path)
         row("Watched target", model.watchedURL?.path)
         row("Folder Watch", model.folderWatchStatus)
+        row("Opens at login", model.opensAtLogin ? "Yes" : "No")
+        row("Always ignored files", "\(model.allowedFiles.count)")
         row("Persistence", model.persistenceStatus)
         row("History reports", "\(model.reports.count)")
         row("Quarantine items", "\(model.quarantineItems.count)")
@@ -183,7 +160,6 @@ enum SupportReportBuilder {
             section("Latest Scan")
             row("Target", report.target.path)
             row("Backend", report.backend.displayName)
-            row("Profile", report.profile.displayName(for: report.backend))
             row("Started", report.startedAt.formatted(date: .abbreviated, time: .standard))
             row("Finished", report.endedAt.formatted(date: .abbreviated, time: .standard))
             row("Result", report.outcome.displayName)
@@ -210,7 +186,6 @@ enum SupportReportBuilder {
 
         section("Recent Transcripts")
         row("Setup", tail(model.setupTranscript))
-        row("Daemon setup", tail(model.daemonSetupTranscript))
         row("Engine preview", tail(model.enginePreviewTranscript))
         row("Engine update", tail(model.engineUpdateTranscript))
 

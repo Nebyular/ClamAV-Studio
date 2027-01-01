@@ -16,10 +16,28 @@ Notable changes to ClamAV Studio are recorded here.
 - Exclusions editor, engine keep-alive setting, cloud-file and media-library options, pause on low battery or Low Power Mode.
 - A setting for the largest file to scan (400 MB, 1 GB or 2 GB), with a short explanation in Settings and next to any file that was too large.
 - Files over the size limit no longer turn a scan orange; they are listed in its details. A setting brings the warning back. A chosen file or a new download that is too large is always reported.
+- Always Ignore, for files you trust. It's tied to the file's exact contents, so a changed file is reported again.
+- A plain-words explanation for each detection, with an optional VirusTotal lookup that sends only the file's SHA-256.
+- An option to look for unwanted apps such as adware and coin miners. Off by default.
+- Startup Items: what opens by itself on this Mac, and who signed it.
+- A stopped Full Scan can continue later, skipping files that haven't changed. This works for a week.
+- Open at login, offered when you turn on something that only works while the app is open.
+- Shortcuts actions: Start Quick Scan, Scan Files and Update Malware Definitions.
+- An About window with the version and licence.
 - Quarantine All, Restore to original location, cached integrity checks, History search, filters and per-report delete.
+
+### Removed
+
+- ClamAV Daemon mode, its setup steps, and the Balanced, Deep, Archives and Multiscan profiles. The Fast Engine replaces them. Old schedules move to it, and old reports still open.
+- The This Mac section in Diagnostics.
 
 ### Changed
 
+- The menu bar icon shows a tick when nothing needs doing, a red cross for threats, and an orange alert for anything else that needs you. Its menu starts with the same status.
+- Folder Watch has its own folder, and remembers it and its switch between launches.
+- Scans that run in the background update definitions first, at most once a day.
+- Closing the window leaves the app running in the menu bar.
+- Builds are signed with a Developer ID when one is in the keychain.
 - Files that vanish before they are reached, and files macOS won't let the scan read, no longer count as problems. They are listed in the scan's details. A scan that was denied everything is still reported as incomplete.
 - Threats are shown in red.
 - Stop takes effect straight away, even in the middle of a large file.
@@ -37,6 +55,8 @@ Notable changes to ClamAV Studio are recorded here.
 
 ### Fixed
 
+- A `clamscan` run that failed to start could be shown as "No threats found". It is now reported as failed.
+- Connecting a drive asks about scanning it even when notifications are off or were never allowed.
 - New-download checks start again after the app is relaunched, instead of waiting forever for ClamAV.
 - Errors in other actions no longer orphan a running scan, and environment refreshes no longer reset the state of a running scan.
 - Stop now escalates to SIGKILL if a tool ignores SIGTERM, and stopped scans are saved.

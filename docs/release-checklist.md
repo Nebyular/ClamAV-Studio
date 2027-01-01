@@ -31,13 +31,17 @@
 - Run a clean ClamAV scan.
 - Run an EICAR scan and verify finding, quarantine, checksum status, Restore As, and delete flows.
 - Force a scan limit or error and confirm the result is Incomplete, never No threats found.
-- Run both Standard and Multiscan daemon scans and confirm visible progress and active-limit details.
+- Always ignore the EICAR file, scan again and confirm it isn't reported. Change the file and confirm it is.
+- Stop a Full Scan, quit, reopen and continue it.
+- Connect a USB drive with notifications on, then off, and confirm you're asked about scanning it both times.
+- Turn on Open at Login, log out and in, and confirm the app waits in the menu bar without a window.
+- Run each action in the Shortcuts app.
 - Run a YARA scan with a known test rule.
 - Select a malformed YARA rule and confirm scanning is blocked with an understandable error.
 - Cancel a long scan and verify the UI returns to Ready.
 - Confirm Folder Watch detects a nested change after writes settle and queues changes during a scan.
 - Enable notifications deliberately and verify start, completion, malware, failure, and definition events.
-- Confirm About shows `ClamAV Studio GUI Developed by Jack Ford Copyright 2026`.
+- Confirm About shows the version, and that Read Apache License… opens the licence.
 - Confirm launch update checks only show an alert when a newer GitHub Release exists.
 - Confirm Settings can manually check GitHub Releases.
 - Test Download & Verify against a draft test release and confirm a bad digest or wrong size is rejected.

@@ -60,9 +60,6 @@ struct LargeFilesInfoButton: View {
                         Text("ClamAV reads through the whole of a file, so very large ones are slow. In our test, a 540 MB file took about 50 seconds.")
                         Text("Files over the limit are usually videos, games and disk images. Most malware is much smaller, so the standard limit suits most people.")
                         Text("If you don't trust a large file, raise the limit and scan that file on its own. ClamAV can't check files over 2 GB.")
-                        if model.interfaceMode == .advanced {
-                            Text("This applies to the Fast Engine and ClamAV. ClamAV Daemon uses the limits in clamd.conf, and the Archives profile always allows at least 1 GB.")
-                        }
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

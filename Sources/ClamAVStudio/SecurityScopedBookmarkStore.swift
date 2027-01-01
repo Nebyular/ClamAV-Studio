@@ -5,6 +5,7 @@ struct SecurityScopedBookmarkStore {
         case scanTarget
         case databaseDirectory
         case yaraRulesDirectory
+        case watchedFolder
     }
 
     var defaults: UserDefaults = .standard

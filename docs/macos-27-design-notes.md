@@ -13,21 +13,21 @@ This project treats macOS 27 compliance as a platform-behavior goal, not a skin.
 
 ## App Structure
 
-- Sidebar: Home, Scan, History, Quarantine, and Automation only.
+- Sidebar: Home, Scan, History, Quarantine, Automation and Startup Items only.
 - Toolbar: refresh, choose target, scan.
 - Settings: General, Engine, Diagnostics, and Activity tabs.
 - Activity: immutable operational log entries in Settings.
 - Quarantine: explicit user-reviewed moves into private app-controlled storage, with checksum verification and Restore As.
 - History: persisted reports with export, finding review state, quarantine handoff, and confirmed clearing.
 - Automation: honest Folder Watch and explicit in-app/background schedules.
-- Diagnostics: scanner, daemon, YARA, storage, permissions, notifications, and system state.
+- Diagnostics: scanner, YARA, storage, permissions and notifications.
 - Engine: package-manager detection, command preview, and explicit update execution in Settings.
 
 ## Security UX Rules
 
 - A scan never deletes or moves files.
 - A detected threat is presented with its signature and path before any quarantine action is available.
-- Ignoring a finding marks only that saved result; the file stays in place and later scans can detect it again.
+- Ignoring a finding once marks only that saved result. Always ignoring it is tied to the file's SHA-256, so a changed file is detected again. The file stays in place either way.
 - ClamAV absence is a first-class app state, not an error dialog loop.
 - Custom executable paths are allowed because Homebrew and source installs differ on macOS.
 - Logs are local and selectable; the app does not transmit scan output.

@@ -1,6 +1,6 @@
 # ClamAV Studio
 
-ClamAV Studio is a native macOS app for running local ClamAV scans without making users learn command-line flags, config paths, or daemon setup first.
+ClamAV Studio is a native macOS app for running local ClamAV scans without making users learn command-line flags or config paths first.
 
 It is built with SwiftUI and AppKit integration, so the app uses platform-native sidebars, toolbars, grouped settings, save panels, notifications, accessibility behavior, and system materials instead of a web wrapper.
 
@@ -13,7 +13,7 @@ It is built with SwiftUI and AppKit integration, so the app uses platform-native
 
 Version `0.2.0` is the current release line. `0.3.0` (this branch) adds the fast scan engine, Simple and Advanced interfaces, scan presets and macOS-aware scanning. See `CHANGELOG.md`.
 
-Current DMGs are ad-hoc signed because the project does not yet have an Apple Developer ID. They are suitable for testing, but macOS will not treat them like notarized software and users may need to approve the app manually in Privacy & Security.
+The `0.2.0` DMG is ad-hoc signed, so macOS refuses to open it until the user approves it in Privacy & Security. Builds from `0.3.0` on are signed with a Developer ID. They still need to be notarized before release.
 
 ## What It Does
 
@@ -22,22 +22,27 @@ Current DMGs are ad-hoc signed because the project does not yet have an Apple De
 - Walks files the way macOS expects: it skips the signed system volume, other drives, Time Machine data and iCloud/File Provider placeholders (which would otherwise be downloaded), and it reports exactly what could not be read and why.
 - Scans what you drop onto the window or Dock icon, or choose from Finder's Services menu ("Scan with ClamAV Studio").
 - Optionally checks new downloads as soon as they finish, offers to scan connected drives, and runs daily or weekly schedules in the background, pausing on low battery.
-- Guides first-time setup when ClamAV is missing, definitions are empty, or daemon mode is not ready.
-- Detects common Homebrew, MacPorts, and system paths for `clamscan`, `clamdscan`, `clamd`, `freshclam`, YARA, and ClamAV definitions.
-- Runs normal ClamAV scans, ClamAV Daemon scans, and advanced-only YARA scans.
-- Explains scan modes and profiles in plain language for non-technical users.
+- Guides first-time setup when ClamAV is missing, or definitions are empty. ClamAV itself comes from Homebrew or MacPorts.
+- Detects common Homebrew, MacPorts, and system paths for `clamscan`, `clamd`, `freshclam`, YARA, and ClamAV definitions.
+- Runs YARA scans with your own rules (Advanced only).
+- Explains each detection in plain words, and can look it up on VirusTotal in your browser. Only the file's SHA-256 is sent, and only when you click.
+- Can also report unwanted apps such as adware. This is off by default.
+- Lists what opens by itself on your Mac and who signed it.
+- Continues a Full Scan that was stopped, skipping files that haven't changed.
+- Shows a tick in the menu bar when nothing needs doing, a red cross for threats, and an orange alert for anything else that needs you.
+- Can open at login and wait in the menu bar.
+- Adds Start Quick Scan, Scan Files and Update Malware Definitions to the Shortcuts app.
 - Keeps YARA and manual path overrides behind advanced/specialist controls.
-- Updates ClamAV definitions through `freshclam`, reloads a running daemon, and shows the latest definition date and time in the menu bar.
-- Checks daemon readiness before daemon scans, explains active daemon limits, and can generate a Homebrew-friendly `clamd.conf`.
+- Updates ClamAV definitions through `freshclam` once a day, including before background scans, and shows their date in the menu bar.
 - Shows live scan progress, cancellation, summaries, findings, coverage alerts, errors, and bounded command output.
 - Distinguishes no threats, threats found, incomplete scans, and failed scans.
 - Lets you choose the largest file to scan (400 MB, 1 GB or 2 GB), and whether to be warned about files over it.
 - Sends native macOS notifications for scan start, completion, malware, failures, definition activity, and engine updates.
 - Provides explicit checksum-verified quarantine, Restore As, and confirmed permanent deletion.
 - Saves each scan report independently, migrates or clears history on request, and exports readable reports.
-- Lets users quarantine a detection or mark that saved result as ignored without creating a permanent scan exclusion.
+- Lets users quarantine a detection or ignore it, either once or always. Always ignoring is tied to the file's exact contents, so a changed file is reported again.
 - Supports in-app schedules and optional user LaunchAgent schedules using the bundled CLI helper.
-- Offers recursive Folder Watch while the app is open, with write settling and queued rescans.
+- Watches a folder you choose while the app is open, and remembers it between launches.
 - Exports diagnostics for support: detected paths, readiness checks, recent activity, and recent command output.
 - Checks GitHub Releases on launch, offers remind/skip choices, and verifies the selected ARM64 DMG before opening it.
 
@@ -67,8 +72,6 @@ brew install clamav
 
 Homebrew may install ClamAV with `freshclam.conf.sample` but no active `freshclam.conf`. ClamAV Studio detects that first-run state and can update definitions with an app-generated updater config.
 
-Daemon mode also needs an active `clamd.conf` and a running `clamd` service. If Homebrew only has `clamd.conf.sample`, the app offers guided daemon setup and keeps normal ClamAV mode available.
-
 ## First Run
 
 The first-run assistant and Home screen check:
@@ -76,10 +79,9 @@ The first-run assistant and Home screen check:
 - scanner availability
 - updater availability
 - definition readiness
-- daemon readiness, when daemon mode is selected
 - scan target selection
 
-The primary setup action runs the next recommended step, such as installing ClamAV through the detected package manager, updating definitions, setting up daemon mode, or choosing a target. Notification permission is requested only when the user explicitly enables or tests notifications.
+The primary setup action runs the next recommended step, such as installing ClamAV through the detected package manager, updating definitions, or choosing a target. Notification permission is requested only when the user explicitly enables or tests notifications.
 
 ## Build
 
@@ -112,7 +114,7 @@ With ClamAV installed, an end-to-end check starts a private clamd, scans an EICA
 CLAMAV_STUDIO_INTEGRATION=1 swift run ClamAVCoreChecks
 ```
 
-The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, daemon limits/configuration, YARA validation and error handling, updater configuration, and engine commands.
+The checks cover result classification, coverage alerts, definition freshness, bounded process output, cancellation, report retention/migration/permissions, scan arguments, always-ignored files, resumed scans, startup items, YARA validation and error handling, updater configuration, and engine commands.
 
 ## Package A Local App
 
@@ -209,11 +211,11 @@ Verify a built app:
 bash Scripts/verify-release.sh
 ```
 
-Ad-hoc builds verify with `codesign` but do not pass Gatekeeper assessment. Developer ID signing and notarization remain future release work.
+`Scripts/sign-app.sh` uses the first Developer ID Application certificate in your keychain, or an ad-hoc signature if there isn't one. Other Macs only open the app without a warning once it is also notarized with `Scripts/notarize-app.sh`.
 
 ## Repository Layout
 
-- `Sources/ClamAVCore`: ClamAV detection, the managed clamd engine and socket client, the macOS-aware file enumerator and scan presets, scanning, parsers, bounded command execution, report storage, updater, daemon, and YARA logic.
+- `Sources/ClamAVCore`: ClamAV detection, the managed clamd engine and socket client, the macOS-aware file enumerator and scan presets, scanning, parsers, bounded command execution, report storage, updater, and YARA logic.
 - `Sources/CClamdSocket`: small C helper for clamd's descriptor-passing protocol.
 - `Sources/ClamAVStudio`: SwiftUI app, setup, updates, diagnostics, quarantine, Folder Watch, schedules, and notifications.
 - `Sources/ClamAVStudioCLI`: bundled helper used by LaunchAgent schedules.

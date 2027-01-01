@@ -2,20 +2,19 @@ import AppKit
 import ClamAVCore
 import Darwin
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 extension AppModel {
     // MARK: - Timers
 
     func startTimers() {
-        metricsTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.systemMetrics = SystemMetrics.current(fileManager: self.fileManager)
                 self.runPendingWatchWork()
             }
         }
-        metricsTimer?.tolerance = 2
+        watchTimer?.tolerance = 2
 
         scheduleTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -52,7 +51,6 @@ extension AppModel {
 
         let schedule = ScanSchedule(
             targetPath: (target ?? homeURL).path,
-            profile: profileFor(backend),
             backend: backend,
             recursive: preset == .custom ? recursiveScan : true,
             intervalMinutes: max(intervalMinutes, 15),
@@ -136,7 +134,6 @@ extension AppModel {
             startScan(
                 target: URL(fileURLWithPath: schedule.targetPath),
                 source: "Scheduled",
-                profile: schedule.profile,
                 backendOverride: schedule.backend,
                 recursive: schedule.recursive,
                 scheduleID: schedule.id,
@@ -182,7 +179,11 @@ extension AppModel {
             userExclusions: userExclusions,
             engineSocketPath: engineSocketPath,
             sizeLimit: scanSizeLimit,
-            warnsAboutLargeFiles: warnsAboutLargeFiles
+            warnsAboutLargeFiles: warnsAboutLargeFiles,
+            detectsUnwantedApps: detectsUnwantedApps,
+            allowedFilesPath: try? storage.allowedFilesURL().path,
+            updaterPath: automaticDefinitionUpdatesEnabled ? installation.updater?.path : nil,
+            freshclamDirectory: try? storage.freshclamDirectory().path
         )
     }
 
@@ -224,7 +225,6 @@ extension AppModel {
                 cliExecutable: cliExecutable,
                 scannerExecutable: scanner,
                 databasePath: installation.signatureDatabase,
-                clamdConfigPath: backend == .clamdscan ? (url(from: clamdConfigPath) ?? daemonReadiness.configurationPath) : nil,
                 yaraRulesPath: url(from: yaraRulesPath),
                 outputDirectory: try storage.reportsDirectory(),
                 notifyOnCompletion: notificationIsEnabled(.scanCompleted),
@@ -249,7 +249,8 @@ extension AppModel {
         let options = backgroundScanOptions
         let parts = [
             String(options.skipCloudOnlyFiles), String(options.includeMediaLibraries), String(options.pauseOnBattery),
-            options.sizeLimit.rawValue, String(options.warnsAboutLargeFiles),
+            options.sizeLimit.rawValue, String(options.warnsAboutLargeFiles), String(options.detectsUnwantedApps),
+            options.updaterPath ?? "",
             options.userExclusions.map(\.pattern).joined(separator: "|"),
             String(notificationIsEnabled(.scanCompleted)), String(notificationIsEnabled(.malware)), String(notificationIsEnabled(.failure)),
             installation.scanner?.path ?? "", installation.signatureDatabase?.path ?? "", yaraRulesPath
@@ -301,6 +302,10 @@ extension AppModel {
             let finished = statuses
             await MainActor.run { [weak self] in
                 self?.launchAgentStatuses = finished
+                // Agents from an older version, or from before a tool moved, are rewritten.
+                if self?.installation.canScan == true {
+                    self?.reinstallLoadedBackgroundAgents()
+                }
             }
         }
     }
@@ -308,26 +313,50 @@ extension AppModel {
     // MARK: - Folder Watch
 
     func setFolderWatch(_ enabled: Bool) {
-        folderWatchEnabled = enabled
-        if enabled {
-            startFolderWatch()
-        } else {
+        guard enabled else {
+            folderWatchEnabled = false
+            defaults.set(false, forKey: DefaultsKey.folderWatchEnabled)
             stopFolderWatch()
             scheduleEngineIdleStop()
+            return
         }
+        if watchedURL == nil {
+            // Choosing a folder turns it on.
+            chooseWatchedFolder()
+            return
+        }
+        folderWatchEnabled = true
+        defaults.set(true, forKey: DefaultsKey.folderWatchEnabled)
+        startFolderWatch()
+        offerOpenAtLogin(reason: "Folder Watch only works while ClamAV Studio is open.")
     }
 
+    /// Folder Watch has its own folder, separate from the one on the Scan page.
+    func chooseWatchedFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a Folder to Watch"
+        panel.prompt = "Watch"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = watchedURL
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        watchedURL = url
+        bookmarkStore.save(url, for: .watchedFolder)
+        setFolderWatch(true)
+    }
+
+    /// If this fails the switch stays on, and it tries again when ClamAV is
+    /// next checked or a drive is connected.
     func startFolderWatch() {
         stopFolderWatch()
-
-        guard let target = scanTarget else {
-            folderWatchEnabled = false
-            fail("Choose a folder on the Scan page before turning on Folder Watch.")
+        guard let target = watchedURL else {
+            folderWatchStatus = "Choose a folder to watch."
             return
         }
         if let readinessIssue = scanReadinessIssue(for: presetBackend()) {
-            folderWatchEnabled = false
-            fail("Couldn't start Folder Watch. \(readinessIssue)")
+            folderWatchStatus = "Waiting. \(readinessIssue)"
             return
         }
 
@@ -339,14 +368,12 @@ extension AppModel {
             }
             try watcher.start()
             folderWatcher = watcher
-            watchedURL = target
             folderWatchStatus = "Watching \(target.lastPathComponent)"
             addActivity("Folder Watch turned on for \(target.lastPathComponent).", level: .success)
             engineIdleTask?.cancel()
         } catch {
-            folderWatchEnabled = false
-            folderWatchStatus = "Couldn't start: \(error.localizedDescription)"
-            fail("Couldn't watch \(target.lastPathComponent): \(error.localizedDescription)")
+            folderWatchStatus = "Can't watch \(target.lastPathComponent): \(error.localizedDescription)"
+            addActivity(folderWatchStatus, level: .warning)
         }
     }
 
@@ -357,7 +384,6 @@ extension AppModel {
         folderWatcher = nil
         folderWatchHasPendingChanges = false
         folderWatchPendingPaths.removeAll()
-        watchedURL = nil
         folderWatchStatus = "Off"
     }
 
@@ -467,6 +493,7 @@ extension AppModel {
         defaults.set(enabled, forKey: DefaultsKey.downloadsGuardEnabled)
         if enabled {
             startDownloadsGuard()
+            offerOpenAtLogin(reason: "New downloads are only checked while ClamAV Studio is open.")
         } else {
             stopDownloadsGuard()
             scheduleEngineIdleStop()
@@ -602,12 +629,16 @@ extension AppModel {
         NotificationPresenter.shared.volumeScanHandler = { [weak self] path in
             Task { @MainActor in
                 self?.scanItems([URL(fileURLWithPath: path)], source: "External drive")
-                NSApp.activate(ignoringOtherApps: true)
+                AppWindows.shared.showMain()
             }
         }
     }
 
     func volumeMounted(_ url: URL?) {
+        if folderWatchEnabled, folderWatcher == nil {
+            if watchedURL == nil { watchedURL = bookmarkStore.resolve(.watchedFolder) }
+            startFolderWatch()
+        }
         guard externalDrivePromptEnabled, let url else { return }
         let keys: Set<URLResourceKey> = [.volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeNameKey]
         guard let values = try? url.resourceValues(forKeys: keys),
@@ -624,8 +655,32 @@ extension AppModel {
         content.body = "A drive was connected. ClamAV Studio never scans drives automatically."
         content.categoryIdentifier = NotificationPresenter.volumeCategory
         content.userInfo = ["volumePath": url.path]
-        UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: "volume-\(url.path)", content: content, trigger: nil)
-        )
+        let request = UNNotificationRequest(identifier: "volume-\(url.path)", content: content, trigger: nil)
+        // Asks for permission the first time.
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            if granted {
+                UNUserNotificationCenter.current().add(request)
+            }
+            Task { @MainActor in
+                self?.refreshNotificationSettings()
+                if !granted {
+                    self?.askToScanDrive(url, name: name)
+                }
+            }
+        }
+    }
+
+    /// Used when notifications are off. Otherwise nothing would ask at all.
+    private func askToScanDrive(_ url: URL, name: String) {
+        guard canStartQuickScan else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Scan \(name)?"
+        alert.informativeText = "You connected a drive. You can turn this question off under Automation in Advanced mode."
+        alert.addButton(withTitle: "Scan Drive")
+        alert.addButton(withTitle: "Not Now")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        scanItems([url], source: "External drive")
+        AppWindows.shared.showMain()
     }
 }
